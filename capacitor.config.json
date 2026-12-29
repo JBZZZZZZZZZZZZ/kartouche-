@@ -2,7 +2,6 @@
   "appId": "com.kartouche.offline",
   "appName": "Kartouche",
   "webDir": "dist",
-  "bundledWebRuntime": false,
   "backgroundColor": "#0B1018",
   "server": {
     "androidScheme": "https",
