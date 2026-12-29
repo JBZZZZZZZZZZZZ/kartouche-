@@ -403,7 +403,7 @@ function populateBiomeScenery(
 
   const isClearOfTrack = (x: number, z: number, clearance: number) => {
     const minSq = clearance * clearance;
-    for (let k = 0; k < n; k += 4) {
+    for (let k = 0; k < n; k += 2) {
       const sp = samples[k];
       const dx = x - sp.x;
       const dz = z - sp.z;
@@ -424,7 +424,7 @@ function populateBiomeScenery(
       y: Math.min(0, s.y - 0.5),
       side,
       s,
-      clear: isClearOfTrack(x, z, circuit.roadHalfWidth + 8),
+      clear: isClearOfTrack(x, z, circuit.roadHalfWidth + 11.5),
     };
   };
 

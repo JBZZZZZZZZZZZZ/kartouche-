@@ -1,16 +1,16 @@
 import React, { useState } from 'react';
-import { Check, Coins, Gauge, Lock, RotateCw, X } from 'lucide-react';
-import { CHARACTERS, KART_CHASSIS, PAINT_FINISHES } from '../game/catalog';
+import { Check, Coins, Gauge, Lock, RotateCw, User, Wrench, X } from 'lucide-react';
+import { CHARACTERS, getCharacterById, KART_CHASSIS } from '../game/catalog';
 import { canUnlockKart, countTotalTrophies } from '../game/save';
 import { computeCombinedStats } from '../game/trackMath';
 import type { CareerSave, SplitOrientation, StatBlock } from '../game/types';
+import { ModelPreview360 } from './ModelPreview360';
 
 interface GarageModalProps {
   career: CareerSave;
   onClose: () => void;
   onSelectKart: (slotIndex: number, kartId: string) => void;
   onSelectCharacter: (slotIndex: number, characterId: string) => void;
-  onSelectPaint: (slotIndex: number, paintId: string) => void;
   onRename: (slotIndex: number, name: string) => void;
   onUnlockKart: (kartId: string) => void;
   onSplitOrientation: (o: SplitOrientation) => void;
@@ -31,7 +31,6 @@ export const GarageModal: React.FC<GarageModalProps> = ({
   onClose,
   onSelectKart,
   onSelectCharacter,
-  onSelectPaint,
   onRename,
   onUnlockKart,
   onSplitOrientation,
@@ -39,8 +38,10 @@ export const GarageModal: React.FC<GarageModalProps> = ({
 }) => {
   const activePlayerCount = Math.max(2, career.multiDevice.totalPlayers);
   const [slotIndex, setSlotIndex] = useState(0);
+  const [previewMode, setPreviewMode] = useState<'character' | 'vehicle'>('vehicle');
   const safeSlot = Math.min(slotIndex, career.players.length - 1);
   const activeCfg = career.players[safeSlot] ?? career.players[0];
+  const chosenChar = getCharacterById(activeCfg.characterId);
   const trophies = countTotalTrophies(career);
   const combined = computeCombinedStats(activeCfg.kartId, activeCfg.characterId);
 
@@ -79,7 +80,48 @@ export const GarageModal: React.FC<GarageModalProps> = ({
           </button>
         </div>
 
-        <div className="kart-scroll flex-1 overflow-y-auto p-6 space-y-6">
+        {/* Sticky interactive 360° 3D Preview with Character / Vehicle switch */}
+        <div className="shrink-0 space-y-2 border-b border-white/10 bg-[#0b1018]/90 px-4 py-3 sm:px-6">
+          <div className="flex items-center justify-between gap-2">
+            <div className="inline-flex items-center gap-1 rounded-lg border border-white/10 bg-[#080d16] p-1">
+              <button
+                type="button"
+                onClick={() => setPreviewMode('character')}
+                className={`inline-flex min-h-[30px] items-center gap-1 rounded-md px-2.5 text-[11px] font-bold cursor-pointer ${
+                  previewMode === 'character' ? 'bg-amber-400 text-slate-950' : 'text-slate-300 hover:text-white'
+                }`}
+              >
+                <User className="h-3 w-3" />
+                <span>Pilote</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setPreviewMode('vehicle')}
+                className={`inline-flex min-h-[30px] items-center gap-1 rounded-md px-2.5 text-[11px] font-bold cursor-pointer ${
+                  previewMode === 'vehicle' ? 'bg-amber-400 text-slate-950' : 'text-slate-300 hover:text-white'
+                }`}
+              >
+                <Wrench className="h-3 w-3" />
+                <span>Véhicule</span>
+              </button>
+            </div>
+            <div className="inline-flex items-center gap-1.5 text-[11px] text-slate-300">
+              <span
+                className="h-3.5 w-3.5 rounded-full border border-white/40"
+                style={{ backgroundColor: chosenChar.suitHex }}
+              />
+              <span>Couleur du pilote</span>
+            </div>
+          </div>
+          <ModelPreview360
+            mode={previewMode}
+            characterId={activeCfg.characterId}
+            kartId={activeCfg.kartId}
+            className="h-40 sm:h-48"
+          />
+        </div>
+
+        <div className="kart-scroll flex-1 overflow-y-auto p-4 sm:p-6 space-y-6">
           {/* Player Tabs + Name + Options */}
           <div className="flex flex-wrap items-center justify-between gap-4">
             <div className="flex flex-wrap items-center gap-1 rounded-lg bg-[#080d16] p-1 border border-white/10">
@@ -219,31 +261,6 @@ export const GarageModal: React.FC<GarageModalProps> = ({
                         </span>
                       ))}
                     </div>
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-
-          {/* Paint Finishes */}
-          <div className="space-y-2.5">
-            <h3 className="text-xs font-bold text-slate-300">Peinture métallisée</h3>
-            <div className="grid grid-cols-4 gap-2 sm:grid-cols-8">
-              {PAINT_FINISHES.map((p) => {
-                const selected = activeCfg.paintId === p.id;
-                return (
-                  <button
-                    key={p.id}
-                    type="button"
-                    onClick={() => onSelectPaint(safeSlot, p.id)}
-                    title={p.name}
-                    aria-label={p.name}
-                    className={`group flex h-11 items-center justify-center rounded-lg border transition-colors cursor-pointer ${
-                      selected ? 'border-white ring-2 ring-amber-400' : 'border-white/15 hover:border-white/40'
-                    }`}
-                    style={{ backgroundColor: p.hex }}
-                  >
-                    {selected && <Check className="h-5 w-5 text-slate-950 drop-shadow" />}
                   </button>
                 );
               })}

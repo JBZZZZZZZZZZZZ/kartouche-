@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { CIRCUITS, getCircuitById } from './catalog';
+import { CHARACTERS, CIRCUITS, getCharacterPaint, getCircuitById } from './catalog';
 import {
   allocateDevices,
   buildTrackSamples,
@@ -9,6 +9,7 @@ import {
   computeMinimapPoints,
   computeTrackHeading,
   findNearestTrackSample,
+  sampleTrackAtT,
 } from './trackMath';
 import { CUPS, MAX_RACE_COINS } from './catalog';
 import {
@@ -49,12 +50,14 @@ const NO_INPUT: ControlInput = {
   driftJustPressed: false,
 };
 
-test('all 6 circuits are substantially elongated (>1200m) with valid splines and minimaps', () => {
+test('all 10 circuits are wider (>=23m), longer (>1900m), with valid splines and minimaps', () => {
+  assert.equal(CIRCUITS.length, 10);
   for (const c of CIRCUITS) {
-    const samples = buildTrackSamples(c, 360);
-    assert.equal(samples.length, 360);
+    assert.ok(c.roadHalfWidth >= 11.5, `Circuit ${c.id} roadHalfWidth should be >= 11.5, got ${c.roadHalfWidth}`);
+    const samples = buildTrackSamples(c, 420);
+    assert.equal(samples.length, 420);
     const length = calculateTrackDistance(samples);
-    assert.ok(length > 1200, `Circuit ${c.id} should be elongated (>1200m), got ${length.toFixed(0)}m`);
+    assert.ok(length > 1900, `Circuit ${c.id} should be elongated (>1900m), got ${length.toFixed(0)}m`);
     const mini = computeMinimapPoints(samples);
     assert.ok(mini.points.length >= 25);
     for (const p of mini.points) {
@@ -175,8 +178,8 @@ test('drift tiers, weighted boost/malus items, medals, and unlocks all work', ()
   assert.ok(k.speed > 28);
 
   const canyon = getCircuitById('canyon');
-  assert.equal(evaluateMedal(118, canyon, '150cc'), 'platinum');
-  assert.equal(evaluateMedal(136, canyon, '150cc'), 'gold');
+  assert.equal(evaluateMedal(165, canyon, '150cc'), 'platinum');
+  assert.equal(evaluateMedal(190, canyon, '150cc'), 'gold');
 
   const sorted = sortKartsByRank([
     { ...k, id: 1, progress: 0.4 },
@@ -225,16 +228,32 @@ test('start boost timing, 20-coin cap, mirror mode, double item queue, smart ste
   assert.ok(spd20 > spd10 && spd10 > spd0);
   assert.equal(spd30, spd20);
 
-  // Double item queue + rear guard
+  // Single item slot max + rear guard
   assert.equal(grantItemToKart(k, 'banana'), true);
   assert.equal(isRearGuardItem(k.item), true);
-  assert.equal(grantItemToKart(k, 'star'), true);
-  assert.equal(grantItemToKart(k, 'mushroom'), false);
-  assert.equal(k.secondaryItem, 'star');
+  assert.equal(grantItemToKart(k, 'star'), false);
+  assert.equal(k.item, 'banana');
   advanceKartItemQueue(k);
-  assert.equal(k.item, 'star');
-  assert.equal(k.secondaryItem, null);
+  assert.equal(k.item, null);
+  assert.equal(grantItemToKart(k, 'star'), true);
   assert.equal(isRearGuardItem(k.item), false);
+
+  // Automatic drift via sustained analog joystick turn & boost release on straighten
+  k.speed = 28;
+  k.grounded = true;
+  k.drifting = false;
+  k.driftCharge = 0;
+  k.driftTier = 0;
+  k.turnHoldTimer = 0;
+  k.boostTimer = 0;
+  for (let i = 0; i < 65; i++) {
+    stepKartPhysics(k, { ...NO_INPUT, throttle: true, steerAnalog: 0.95 }, samples, circuit, '150cc', 3, i / 60, 1 / 60);
+  }
+  assert.equal(k.drifting, true, 'auto-drift should engage automatically when carving a sustained turn');
+  assert.ok(k.driftTier >= 1, 'auto-drift should charge at least tier 1 mini-turbo');
+  stepKartPhysics(k, { ...NO_INPUT, throttle: true, steerAnalog: 0 }, samples, circuit, '150cc', 3, 2.0, 1 / 60);
+  assert.equal(k.drifting, false, 'auto-drift should release cleanly when centering joystick');
+  assert.ok(k.boostTimer > 0, 'releasing charged auto-drift should grant boost');
 
   // 4-circuit Grand Prix cups
   for (const cup of CUPS) {
@@ -255,3 +274,80 @@ test('start boost timing, 20-coin cap, mirror mode, double item queue, smart ste
   assert.equal(sortKartsForBattle([b1, b2], 'shine')[0].id, 1);
   assert.equal(sortKartsForBattle([b1, b2], 'bob-omb')[0].id, 1);
 });
+
+test('autoThrottle defaults to false, guardrail clamps strictly inside visual rail, and obstacles deflect with cooldown', () => {
+  // Default autoThrottle must be false (joystick-driven by default)
+  const fresh = createDefaultCareer();
+  assert.equal(fresh.autoThrottle, false);
+
+  // Guardrail containment on flat circuit (stadium has guardrails visually at roadHalfWidth + 4.3)
+  const stadium = getCircuitById('stadium');
+  const samples = buildTrackSamples(stadium, 260);
+  const k = createInitialKartState({
+    id: 0, name: 'P1', isHuman: true, playerSlot: 0, characterId: 'maya',
+    personality: 'line', kartId: 'falcon', paintHex: '#fff', accentHex: '#fff',
+    startSample: samples[30], row: 0, colOffset: 0,
+  });
+  const s30 = samples[30];
+  // Aim kart straight outward toward right guardrail at high speed
+  k.x = s30.x + s30.rx * (stadium.roadHalfWidth + 2.8);
+  k.z = s30.z + s30.rz * (stadium.roadHalfWidth + 2.8);
+  k.heading = Math.atan2(-s30.rx, -s30.rz);
+  k.speed = 32;
+  for (let i = 0; i < 10; i++) {
+    stepKartPhysics(k, { ...NO_INPUT, throttle: true }, samples, stadium, '150cc', 3, i / 60, 1 / 60);
+  }
+  const nearest = findNearestTrackSample(samples, k.x, k.z);
+  assert.ok(
+    nearest.distXZ <= stadium.roadHalfWidth + 3.25,
+    `Kart must stay inside visual rail (+4.3), got lateral offset ${nearest.distXZ.toFixed(2)} vs roadHalfWidth ${stadium.roadHalfWidth}`
+  );
+
+  // Joystick analog throttle accelerates, releasing coasts down
+  const j = createInitialKartState({
+    id: 0, name: 'P1', isHuman: true, playerSlot: 0, characterId: 'maya',
+    personality: 'line', kartId: 'falcon', paintHex: '#fff', accentHex: '#fff',
+    startSample: samples[0], row: 0, colOffset: 0,
+  });
+  for (let i = 0; i < 60; i++) {
+    stepKartPhysics(j, { ...NO_INPUT, throttle: true, throttleAnalog: 0.9 }, samples, stadium, '150cc', 3, i / 60, 1 / 60);
+  }
+  const peakSpeed = j.speed;
+  assert.ok(peakSpeed > 18, `Analog joystick throttle should accelerate, got ${peakSpeed.toFixed(2)}`);
+  for (let i = 0; i < 40; i++) {
+    stepKartPhysics(j, { ...NO_INPUT, throttle: false, throttleAnalog: 0 }, samples, stadium, '150cc', 3, 1 + i / 60, 1 / 60);
+  }
+  assert.ok(j.speed < peakSpeed * 0.5, `Releasing joystick should coast down (${j.speed.toFixed(2)} vs ${peakSpeed.toFixed(2)})`);
+
+  // On-track obstacle deflection & cooldown (prevent sticking and chained spinouts)
+  const canyon = getCircuitById('canyon');
+  const cSamples = buildTrackSamples(canyon, 260);
+  const boulder = canyon.obstacles.find((o) => o.kind === 'boulder') ?? canyon.obstacles[0];
+  assert.ok(boulder, 'canyon should have at least one obstacle');
+  const os = sampleTrackAtT(cSamples, boulder.t);
+  const ox = os.x + os.rx * boulder.lateralOffset;
+  const oz = os.z + os.rz * boulder.lateralOffset;
+  const oKart = createInitialKartState({
+    id: 0, name: 'P1', isHuman: true, playerSlot: 0, characterId: 'zoe',
+    personality: 'line', kartId: 'viper-moto', paintHex: '#fff', accentHex: '#fff',
+    startSample: os, row: 0, colOffset: 0,
+  });
+  oKart.x = ox - os.tx * 1.2;
+  oKart.z = oz - os.tz * 1.2;
+  oKart.y = os.y;
+  oKart.heading = computeTrackHeading(os);
+  oKart.speed = 26;
+  const ev = stepKartPhysics(oKart, { ...NO_INPUT, throttle: true }, cSamples, canyon, '150cc', 3, 5, 1 / 60);
+  const distAfter = Math.hypot(oKart.x - ox, oKart.z - oz);
+  assert.ok(distAfter >= 2.3, `Obstacle collision must push kart cleanly outside radius, got ${distAfter.toFixed(2)}`);
+  assert.ok(oKart.obstacleCooldown > 0, 'Obstacle collision should start obstacleCooldown');
+  assert.ok(ev.wallHit >= 0);
+
+  // Every character's vehicle paint must match their own suit/helmet signature colors
+  for (const ch of CHARACTERS) {
+    const paint = getCharacterPaint(ch.id);
+    assert.equal(paint.hex, ch.suitHex, `Vehicle body color for ${ch.id} must match suitHex`);
+    assert.equal(paint.accentHex, ch.helmetHex, `Vehicle accent color for ${ch.id} must match helmetHex`);
+  }
+});
+

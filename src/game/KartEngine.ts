@@ -5,9 +5,9 @@ import {
   AI_ROSTER,
   ENGINE_CLASSES,
   getCharacterById,
+  getCharacterPaint,
   getCircuitById,
   getKartById,
-  getPaintById,
   GP_POINTS,
   MAX_RACE_COINS,
 } from './catalog';
@@ -111,6 +111,8 @@ interface ShockwaveRing {
 interface TouchPadState {
   left: boolean;
   right: boolean;
+  steerAnalog: number; // +1 = left, -1 = right
+  driveAnalog: number; // +1 = forward throttle, -1 = brake/reverse
   throttle: boolean;
   brake: boolean;
   drift: boolean;
@@ -142,6 +144,8 @@ function makeEmptyTouch(): TouchPadState {
   return {
     left: false,
     right: false,
+    steerAnalog: 0,
+    driveAnalog: 0,
     throttle: false,
     brake: false,
     drift: false,
@@ -286,7 +290,7 @@ export class KartEngine {
     makeEmptyTouch(),
     makeEmptyTouch(),
   ];
-  private autoThrottle = true;
+  private autoThrottle = false;
   private smartSteering = false;
 
   private isCoarsePointer = false;
@@ -551,7 +555,7 @@ export class KartEngine {
       const name = isGlobalHuman || i === 0 ? pCfg.name : ai.name;
       const kartId = isGlobalHuman || i === 0 ? pCfg.kartId : ai.kartId;
       const characterId = isGlobalHuman || i === 0 ? pCfg.characterId : ai.characterId;
-      const paint = getPaintById(isGlobalHuman || i === 0 ? pCfg.paintId : ai.paintId);
+      const paint = getCharacterPaint(characterId);
 
       // Put human players at the rear rows for an unobstructed chase camera & exciting overtakes
       const gridPos = isTT ? 0 : rosterCount - 1 - i;
@@ -624,7 +628,7 @@ export class KartEngine {
       if (savedGhost && savedGhost.length > 2) {
         this.ghostPlayback = savedGhost;
         const p1 = career.players[0];
-        const p1Paint = getPaintById(p1.paintId);
+        const p1Paint = getCharacterPaint(p1.characterId);
         this.ghostRig = buildCompositeKartRig(
           p1.kartId,
           p1.characterId,
@@ -895,6 +899,22 @@ export class KartEngine {
     t[control] = active;
   }
 
+  setTouchSteer(localIdx: number, steerAnalog: number): void {
+    this.setTouchJoystick(localIdx, steerAnalog, this.touchStates[localIdx]?.driveAnalog ?? 0);
+  }
+
+  setTouchJoystick(localIdx: number, steerAnalog: number, driveAnalog: number): void {
+    this.audio.unlock();
+    const t = this.touchStates[localIdx];
+    if (!t) return;
+    const clampedSteer = Math.max(-1, Math.min(1, steerAnalog));
+    const clampedDrive = Math.max(-1, Math.min(1, driveAnalog));
+    t.steerAnalog = Math.abs(clampedSteer) < 0.04 ? 0 : clampedSteer;
+    t.driveAnalog = Math.abs(clampedDrive) < 0.08 ? 0 : clampedDrive;
+    t.left = t.steerAnalog > 0.25;
+    t.right = t.steerAnalog < -0.25;
+  }
+
   private handleContextLost = (e: Event) => {
     e.preventDefault();
     this.callbacks.onContextLost(true);
@@ -914,6 +934,14 @@ export class KartEngine {
   }
 
   private handleKeyDown = (e: KeyboardEvent) => {
+    const target = e.target;
+    if (
+      target instanceof HTMLInputElement ||
+      target instanceof HTMLTextAreaElement ||
+      (target instanceof HTMLElement && target.isContentEditable)
+    ) {
+      return;
+    }
     this.audio.unlock();
     const k = e.key.toLowerCase();
     if (['arrowup', 'arrowdown', 'arrowleft', 'arrowright', ' '].includes(k)) {
@@ -985,13 +1013,26 @@ export class KartEngine {
     t.itemJust = false;
     t.recoverJust = false;
 
-    // On phones, brake cleanly overrides auto-throttle so directional buttons always work intuitively
-    const autoGo = this.autoThrottle && this.isCoarsePointer && this.phase === 'racing' && !brake;
+    // 360° central joystick drives forward/reverse directly; keyboard overrides to 1.0 when held
+    const joyForward = t.driveAnalog > 0.14;
+    const joyBrake = t.driveAnalog < -0.22;
+    const effBrake = brake || joyBrake;
+    const autoGo = this.autoThrottle && this.isCoarsePointer && this.phase === 'racing' && !effBrake;
+    const effThrottle = throttle || joyForward || autoGo;
+    const throttleAnalog =
+      throttle || autoGo
+        ? 1
+        : joyForward
+        ? Math.min(1, (t.driveAnalog - 0.14) / 0.86)
+        : undefined;
+
     return {
-      throttle: throttle || autoGo,
-      brake,
+      throttle: effThrottle,
+      throttleAnalog,
+      brake: effBrake,
       left,
       right,
+      steerAnalog: Math.abs(t.steerAnalog) > 0.02 ? t.steerAnalog : undefined,
       drift,
       useItem: itemJustPressed,
       itemJustPressed,
@@ -2516,9 +2557,9 @@ export class KartEngine {
         : null;
     const countdownHint =
       this.countdownTimer > 2.05
-        ? 'Attendez « 2 » pour GAZ !'
+        ? 'Attendez « 2 » pour pousser ↑ !'
         : this.countdownTimer > 0.85
-        ? 'MAINTENANT !'
+        ? 'POUSSEZ ↑ MAINTENANT !'
         : null;
     const banner = this.lapBanners[k.playerSlot];
     const event = this.eventBanners[k.playerSlot];
@@ -2534,7 +2575,6 @@ export class KartEngine {
       coins: k.coins,
       maxCoins: MAX_RACE_COINS,
       item: k.item,
-      secondaryItem: k.secondaryItem,
       itemCharges:
         k.item === 'mega-turbo'
           ? k.megaTurboCharges
@@ -2598,7 +2638,7 @@ export class KartEngine {
       };
     });
     const hudKey = huds
-      .map((h) => `${h.rank}:${h.lap}:${h.speedKmh}:${h.coins}:${h.item}:${h.secondaryItem}:${h.itemCharges}:${h.driftTier}:${Math.round(h.driftPct * 20)}:${h.countdown}:${h.eventBanner}:${h.lapBanner}:${h.wrongWay}:${h.fallen}:${h.starActive}:${h.bulletActive}:${h.frozen}:${h.battleTimeLeft}:${h.battleBalloons}:${Math.floor(h.raceTimeSec * 10)}`)
+      .map((h) => `${h.rank}:${h.lap}:${h.speedKmh}:${h.coins}:${h.item}:${h.itemCharges}:${h.driftTier}:${Math.round(h.driftPct * 20)}:${h.countdown}:${h.eventBanner}:${h.lapBanner}:${h.wrongWay}:${h.fallen}:${h.starActive}:${h.bulletActive}:${h.frozen}:${h.battleTimeLeft}:${h.battleBalloons}:${Math.floor(h.raceTimeSec * 10)}`)
       .join('|');
     if (hudKey === this.lastHudKey && this.phase === 'title') return;
     this.lastHudKey = hudKey;

@@ -175,16 +175,17 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
             10 circuits · 4 coupes · automne, hiver, plage, ville, désert &amp; cerisiers
           </p>
           <div className="pointer-events-auto flex flex-wrap items-center gap-2">
-            <label className="inline-flex items-center gap-2 rounded-lg border border-white/15 bg-[#0b1018]/85 px-2.5 py-1.5 text-xs text-slate-300">
+            <label className="inline-flex items-center gap-2 rounded-lg border border-white/20 bg-[#0b1018]/90 px-2.5 py-1.5 text-xs text-slate-300 focus-within:border-amber-400">
               <span className="font-semibold text-amber-300">Pseudo</span>
               <input
                 type="text"
-                maxLength={12}
-                value={career.players[0]?.name ?? 'Joueur 1'}
+                maxLength={14}
+                value={career.players[mySeat.playerSlots[0] ?? 0]?.name ?? `Joueur ${(mySeat.playerSlots[0] ?? 0) + 1}`}
                 onChange={(e) => onRenamePlayer(e.target.value)}
-                aria-label="Pseudo du joueur 1"
+                onKeyDown={(e) => e.stopPropagation()}
+                aria-label={`Pseudo du joueur ${(mySeat.playerSlots[0] ?? 0) + 1}`}
                 placeholder="Votre pseudo"
-                className="w-28 bg-transparent font-display text-xs font-bold text-white outline-none placeholder:text-slate-500 sm:w-32"
+                className="w-32 bg-transparent font-display text-xs font-bold text-white outline-none placeholder:text-slate-500 sm:w-36"
               />
             </label>
             {(md.totalPlayers > 1 || md.totalDevices > 1) && (
@@ -427,7 +428,7 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
       {/* Bottom flat borderless control hint */}
       <div className="relative z-10 flex flex-wrap items-center justify-between gap-2 text-[11px] font-medium text-white hud-stroke sm:text-xs">
         <p className="rounded bg-[#080d16]/58 px-2.5 py-1">
-          Flèches / WASD Piloter · Espace Drift / Figure · E Objet (2 emplacements) · Départ turbo après « 2 » · R Route
+          Joystick 360° (avancer, reculer, tourner) / Flèches · Drift auto · E Objet (1 max) · R Route
         </p>
         <p className="rounded bg-[#080d16]/58 px-2.5 py-1 text-[11px] text-slate-200">Hors ligne · Web Audio synthétisé</p>
       </div>

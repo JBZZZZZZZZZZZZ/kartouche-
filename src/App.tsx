@@ -29,6 +29,7 @@ import type {
 import { GameHud } from './components/GameHud';
 import { GarageModal } from './components/GarageModal';
 import { MultiDeviceModal } from './components/MultiDeviceModal';
+import { PreRaceSelectModal } from './components/PreRaceSelectModal';
 import { RecordsModal } from './components/RecordsModal';
 import { PauseModal, ResultsModal } from './components/StatusModal';
 import { TitleOverlay } from './components/TitleOverlay';
@@ -50,6 +51,7 @@ export default function App() {
   const [showGarage, setShowGarage] = useState(false);
   const [showMultiDevice, setShowMultiDevice] = useState(false);
   const [showRecords, setShowRecords] = useState(false);
+  const [showPreRaceSelect, setShowPreRaceSelect] = useState(false);
   const [contextLost, setContextLost] = useState(false);
   const [syncSnap, setSyncSnap] = useState<LocalSyncSnapshot>(() => syncClient.getSnapshot());
   const peerDeviceMapRef = useRef<Record<string, number>>({});
@@ -391,21 +393,37 @@ export default function App() {
     const unsub = syncClient.onPacket((pkt) => {
       const snap = syncClient.getSnapshot();
 
-      // Host: when a new guest sends peer:hello, assign unique device slot & push lobby config
+      // Host: when a new guest sends peer:hello, assign unique device slot, apply guest name & push lobby config
       if (pkt.type === 'peer:hello' && snap.role === 'host') {
         const c = careerRef.current;
         const peerMap = buildPeerDeviceMap(c.multiDevice.myDeviceIndex);
         const neededDevices = Math.min(6, Math.max(c.multiDevice.totalDevices, Object.keys(peerMap).length));
         const neededPlayers = Math.min(6, Math.max(c.multiDevice.totalPlayers, neededDevices));
+        const nextDevices =
+          neededDevices !== c.multiDevice.totalDevices || neededPlayers !== c.multiDevice.totalPlayers
+            ? allocateDevices(neededPlayers, neededDevices, c.multiDevice.splitDeviceIndices)
+            : c.multiDevice.devices;
+        const assignedDeviceIdx = peerMap[pkt.senderId];
+        const guestSlotIdx = assignedDeviceIdx !== undefined ? nextDevices[assignedDeviceIdx]?.playerSlots[0] : undefined;
+        let nextPlayers = c.players;
+        const trimmedName = pkt.name?.trim();
+        let playersChanged = false;
+        if (guestSlotIdx !== undefined && trimmedName && c.players[guestSlotIdx] && c.players[guestSlotIdx].name !== trimmedName) {
+          nextPlayers = c.players.map((pl, idx) =>
+            idx === guestSlotIdx ? { ...pl, name: trimmedName.slice(0, 14) } : pl
+          );
+          playersChanged = true;
+        }
         let nextCareer = c;
-        if (neededDevices !== c.multiDevice.totalDevices || neededPlayers !== c.multiDevice.totalPlayers) {
+        if (neededDevices !== c.multiDevice.totalDevices || neededPlayers !== c.multiDevice.totalPlayers || playersChanged) {
           nextCareer = {
             ...c,
+            players: nextPlayers,
             multiDevice: {
               ...c.multiDevice,
               totalPlayers: neededPlayers,
               totalDevices: neededDevices,
-              devices: allocateDevices(neededPlayers, neededDevices, c.multiDevice.splitDeviceIndices),
+              devices: nextDevices,
             },
           };
           careerRef.current = nextCareer;
@@ -415,33 +433,46 @@ export default function App() {
         return;
       }
 
-      // Guest: keep lobby settings, device numbering, and player profiles synced with host
+      // Guest: keep lobby settings, device numbering, and player profiles synced with host (preserving own edited pseudo!)
       if (pkt.type === 'lobby:config' && snap.role === 'guest') {
         const myId = syncClient.getLocalPeerId();
+        const prevCareer = careerRef.current;
+        const prevSeat = prevCareer.multiDevice.devices[prevCareer.multiDevice.myDeviceIndex] ?? prevCareer.multiDevice.devices[0];
+        const prevMySlot = prevSeat?.playerSlots[0] ?? 0;
+        const prevMyName = prevCareer.players[prevMySlot]?.name?.trim();
         const assignedIdx = pkt.peerDeviceMap?.[myId];
         const nextMd: MultiDeviceConfig = {
           ...pkt.multiDevice,
           myDeviceIndex:
             assignedIdx !== undefined
               ? Math.max(0, Math.min(pkt.multiDevice.devices.length - 1, assignedIdx))
-              : Math.max(0, Math.min(pkt.multiDevice.devices.length - 1, careerRef.current.multiDevice.myDeviceIndex)),
+              : Math.max(0, Math.min(pkt.multiDevice.devices.length - 1, prevCareer.multiDevice.myDeviceIndex)),
         };
+        const nextMySlot = nextMd.devices[nextMd.myDeviceIndex]?.playerSlots[0] ?? 0;
+        const mergedPlayers =
+          pkt.players && pkt.players.length > 0
+            ? pkt.players.map((pl, idx) =>
+                idx === nextMySlot && prevMyName && !/^Joueur\s+\d+$/i.test(prevMyName)
+                  ? { ...pl, name: prevMyName }
+                  : pl
+              )
+            : prevCareer.players;
         applyingRemoteLobbyRef.current = true;
         const nextCareer: CareerSave = {
-          ...careerRef.current,
-          selectedCupId: pkt.selectedCupId ?? careerRef.current.selectedCupId,
+          ...prevCareer,
+          selectedCupId: pkt.selectedCupId ?? prevCareer.selectedCupId,
           selectedCircuitId: pkt.circuitId,
           engineClass: pkt.engineClass,
           lapsCount: pkt.lapsCount,
-          battleVariant: pkt.battleVariant ?? careerRef.current.battleVariant,
+          battleVariant: pkt.battleVariant ?? prevCareer.battleVariant,
           multiDevice: nextMd,
-          players: pkt.players && pkt.players.length > 0 ? pkt.players : careerRef.current.players,
+          players: mergedPlayers,
         };
         careerRef.current = nextCareer;
         setCareer(nextCareer);
         setMode(pkt.mode);
         syncClient.setLocalIdentity(
-          nextCareer.players[nextMd.devices[nextMd.myDeviceIndex]?.playerSlots[0] ?? 0]?.name ?? 'Invité',
+          nextCareer.players[nextMySlot]?.name ?? 'Invité',
           nextMd.myDeviceIndex
         );
         if (screenRef.current === 'title') {
@@ -602,19 +633,41 @@ export default function App() {
     []
   );
 
+  const handleTouchJoystick = useCallback((localIdx: number, steerAnalog: number, driveAnalog: number) => {
+    engineRef.current?.setTouchJoystick(localIdx, steerAnalog, driveAnalog);
+  }, []);
+
+  const openPreRaceSelect = useCallback(() => {
+    if (modeRef.current === 'split' && careerRef.current.multiDevice.totalPlayers < 2) {
+      setCareer((prev) => ({
+        ...prev,
+        multiDevice: {
+          totalPlayers: 2,
+          totalDevices: 1,
+          splitDeviceIndices: [0],
+          myDeviceIndex: 0,
+          roomCode: prev.multiDevice.roomCode,
+          devices: allocateDevices(2, 1, [0]),
+        },
+      }));
+    }
+    setShowPreRaceSelect(true);
+  }, []);
+
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.target instanceof HTMLInputElement) return;
+      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
       const k = e.key.toLowerCase();
       if (
         screenRef.current === 'title' &&
         !showGarage &&
         !showMultiDevice &&
         !showRecords &&
+        !showPreRaceSelect &&
         (k === 'enter' || k === ' ')
       ) {
         e.preventDefault();
-        startRaceFlow();
+        openPreRaceSelect();
       } else if (
         (screenRef.current === 'playing' || screenRef.current === 'paused') &&
         (k === 'escape' || k === 'p')
@@ -629,7 +682,7 @@ export default function App() {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [cycleCamera, showGarage, showMultiDevice, showRecords, startRaceFlow, toggleAudio, togglePause]);
+  }, [cycleCamera, openPreRaceSelect, showGarage, showMultiDevice, showPreRaceSelect, showRecords, toggleAudio, togglePause]);
 
   const handleSelectCircuitPreview = (id: string) => {
     activeCircuitIdRef.current = id;
@@ -653,12 +706,20 @@ export default function App() {
     setCareer((prev) => {
       const players = prev.players.map((pl, idx) => (idx === slotIndex ? { ...pl, ...patch } : pl));
       const next = { ...prev, players };
+      const mySeat = prev.multiDevice.devices[prev.multiDevice.myDeviceIndex] ?? prev.multiDevice.devices[0];
+      const myPrimarySlot = mySeat?.playerSlots[0] ?? 0;
+      if (patch.name !== undefined && slotIndex === myPrimarySlot) {
+        syncClient.setLocalIdentity(patch.name, prev.multiDevice.myDeviceIndex);
+      }
       if (refresh3D) {
         engineRef.current?.loadCircuit(next.selectedCircuitId, 'title', next, { mode });
       }
       return next;
     });
   };
+
+  const mySeat = career.multiDevice.devices[career.multiDevice.myDeviceIndex] ?? career.multiDevice.devices[0];
+  const myPrimarySlot = mySeat?.playerSlots[0] ?? 0;
 
   return (
     <div className="relative h-dvh w-screen overflow-hidden bg-[#0b1018]">
@@ -680,14 +741,14 @@ export default function App() {
           onSelectEngineClass={(cls: EngineClass) => setCareer((p) => ({ ...p, engineClass: cls }))}
           onSelectBattleVariant={(v: BattleVariant) => setCareer((p) => ({ ...p, battleVariant: v }))}
           onSelectLaps={(laps: number) => setCareer((p) => ({ ...p, lapsCount: laps }))}
-          onStart={() => startRaceFlow()}
+          onStart={openPreRaceSelect}
           onOpenGarage={() => setShowGarage(true)}
           onOpenMultiDevice={() => setShowMultiDevice(true)}
           onOpenRecords={() => setShowRecords(true)}
           onToggleAudio={toggleAudio}
           onToggleAutoThrottle={toggleAutoThrottle}
           onToggleSmartSteering={toggleSmartSteering}
-          onRenamePlayer={(name) => updatePlayer(0, { name }, false)}
+          onRenamePlayer={(name) => updatePlayer(myPrimarySlot, { name }, false)}
           syncBadge={syncSnap.connected ? `BT · ${syncSnap.peers.length + 1}` : null}
         />
       )}
@@ -710,6 +771,7 @@ export default function App() {
           onCycleCamera={cycleCamera}
           onRecover={handleRecover}
           onTouch={handleTouch}
+          onTouchJoystick={handleTouchJoystick}
         />
       )}
 
@@ -759,7 +821,6 @@ export default function App() {
           onClose={() => setShowGarage(false)}
           onSelectKart={(slotIdx, kartId) => updatePlayer(slotIdx, { kartId }, true)}
           onSelectCharacter={(slotIdx, characterId) => updatePlayer(slotIdx, { characterId }, true)}
-          onSelectPaint={(slotIdx, paintId) => updatePlayer(slotIdx, { paintId }, true)}
           onRename={(slotIdx, name) => updatePlayer(slotIdx, { name }, false)}
           onUnlockKart={(kartId) => setCareer((p) => unlockKart(p, kartId))}
           onSplitOrientation={(o: SplitOrientation) => setCareer((p) => ({ ...p, splitOrientation: o }))}
@@ -768,6 +829,31 @@ export default function App() {
       )}
 
       {showRecords && <RecordsModal career={career} onClose={() => setShowRecords(false)} />}
+
+      {showPreRaceSelect && (
+        <PreRaceSelectModal
+          career={career}
+          launchLabel={
+            mode === 'grand-prix'
+              ? `Lancer ${getCupById(career.selectedCupId).name}`
+              : mode === 'battle'
+              ? 'Lancer la Bataille'
+              : mode === 'time-trial'
+              ? 'Lancer le Chrono'
+              : 'Lancer la course !'
+          }
+          localSlots={mySeat?.playerSlots ?? [0]}
+          onSelectCharacter={(slotIdx, characterId) => updatePlayer(slotIdx, { characterId }, true)}
+          onSelectKart={(slotIdx, kartId) => updatePlayer(slotIdx, { kartId }, true)}
+          onRename={(slotIdx, name) => updatePlayer(slotIdx, { name }, false)}
+          onUnlockKart={(kartId) => setCareer((p) => unlockKart(p, kartId))}
+          onCancel={() => setShowPreRaceSelect(false)}
+          onConfirmLaunch={() => {
+            setShowPreRaceSelect(false);
+            startRaceFlow();
+          }}
+        />
+      )}
     </div>
   );
 }

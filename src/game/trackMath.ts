@@ -60,7 +60,7 @@ export function isTInZone(t: number, zones?: [number, number][]): boolean {
   return zones.some(([a, b]) => (a <= b ? w >= a && w <= b : w >= a || w <= b));
 }
 
-export function buildTrackSamples(circuit: CircuitDef, count = 420, mirror = false): TrackSample[] {
+export function buildTrackSamples(circuit: CircuitDef, count = 520, mirror = false): TrackSample[] {
   const pts: [number, number, number][] = mirror
     ? circuit.controlPoints.map(([x, y, z]) => [-x, y, z] as [number, number, number])
     : circuit.controlPoints;

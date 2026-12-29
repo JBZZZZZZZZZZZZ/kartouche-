@@ -104,23 +104,13 @@ export function grantItemToKart(kart: KartPhysicsState, newItem: ItemType): bool
     kart.itemRouletteTimer = 0.65;
     return true;
   }
-  if (!kart.secondaryItem) {
-    kart.secondaryItem = newItem;
-    return true;
-  }
   return false;
 }
 
 export function advanceKartItemQueue(kart: KartPhysicsState): void {
-  kart.item = kart.secondaryItem;
-  kart.secondaryItem = null;
-  if (kart.item) {
-    kart.megaTurboCharges = kart.item === 'mega-turbo' ? 3 : 0;
-    kart.iceCharges = kart.item === 'ice-flower' ? 3 : 0;
-  } else {
-    kart.megaTurboCharges = 0;
-    kart.iceCharges = 0;
-  }
+  kart.item = null;
+  kart.megaTurboCharges = 0;
+  kart.iceCharges = 0;
 }
 
 export function rollWeightedItem(
@@ -247,10 +237,12 @@ export function createInitialKartState(params: {
     fallen: false,
     recoverTimer: 0,
     invulnTimer: 0,
+    obstacleCooldown: 0,
     drifting: false,
     driftDir: 0,
     driftCharge: 0,
     driftTier: 0,
+    turnHoldTimer: 0,
     boostTimer: 0,
     boostStrength: 0,
     spinoutTimer: 0,
@@ -269,7 +261,6 @@ export function createInitialKartState(params: {
     iceCharges: 0,
     slipstreamCharge: 0,
     item: null,
-    secondaryItem: null,
     itemRouletteTimer: 0,
     coins: 0,
     battleBalloons: 3,
@@ -314,11 +305,13 @@ export function recoverKartToTrack(kart: KartPhysicsState, samples: TrackSample[
   kart.driftDir = 0;
   kart.driftCharge = 0;
   kart.driftTier = 0;
+  kart.turnHoldTimer = 0;
   kart.spinoutTimer = 0;
   kart.fallen = false;
   kart.grounded = false;
   kart.recoverTimer = 0.75;
   kart.invulnTimer = 2.0;
+  kart.obstacleCooldown = 0.25;
   kart.wrongWay = false;
   kart.lastSafeX = safeSample.x;
   kart.lastSafeY = safeSample.y;
@@ -363,6 +356,7 @@ export function stepKartPhysics(
 
   if (kart.recoverTimer > 0) kart.recoverTimer = Math.max(0, kart.recoverTimer - dt);
   if (kart.invulnTimer > 0) kart.invulnTimer = Math.max(0, kart.invulnTimer - dt);
+  if (kart.obstacleCooldown > 0) kart.obstacleCooldown = Math.max(0, kart.obstacleCooldown - dt);
   if (kart.magnetTimer > 0) kart.magnetTimer = Math.max(0, kart.magnetTimer - dt);
   if (kart.shieldTimer > 0) kart.shieldTimer = Math.max(0, kart.shieldTimer - dt);
   if (kart.starTimer > 0) kart.starTimer = Math.max(0, kart.starTimer - dt);
@@ -398,7 +392,10 @@ export function stepKartPhysics(
   kart.onIce = nearest.sample.isIce && kart.onRoad && kart.category !== 'hover';
   kart.onMud = nearest.sample.isMud && kart.onRoad && kart.category !== 'hover';
 
-  const steerInput = (input.left ? 1 : 0) - (input.right ? 1 : 0);
+  const steerInput =
+    input.steerAnalog !== undefined && Math.abs(input.steerAnalog) > 0.02
+      ? Math.max(-1, Math.min(1, input.steerAnalog))
+      : (input.left ? 1 : 0) - (input.right ? 1 : 0);
 
   // Bullet Bill autopilot rocket follows track centerline smoothly at high speed
   if (kart.bulletTimer > 0) {
@@ -409,6 +406,7 @@ export function stepKartPhysics(
     kart.speed = dampScalar(kart.speed, computeBaseTopSpeedFromStats(kart.stats, engineClass, kart.coins) + 28, 7.5, dt);
     kart.lateralSpeed = 0;
     kart.drifting = false;
+    kart.turnHoldTimer = 0;
     kart.spinoutTimer = 0;
     kart.freezeTimer = 0;
     kart.slowMalusTimer = 0;
@@ -427,6 +425,7 @@ export function stepKartPhysics(
       kart.driftDir = 0;
       kart.driftCharge = 0;
       kart.driftTier = 0;
+      kart.turnHoldTimer = 0;
     }
 
     // Record last safe spot whenever driving cleanly on asphalt
@@ -438,12 +437,12 @@ export function stepKartPhysics(
       kart.lastSafeT = nearest.t;
     }
 
-    // Steering & Drift logic (smooth ramp-in, crisp snap-back for fluid button steering)
-    kart.steerAngle = dampScalar(kart.steerAngle, steerInput, steerInput !== 0 ? 12.5 : 18.0, dt);
+    // Steering & Automatic Drift logic (smooth analog ramp + automatic corner drift!)
+    kart.steerAngle = dampScalar(kart.steerAngle, steerInput, Math.abs(steerInput) > 0.05 ? 12.5 : 18.0, dt);
     const baseHandle = computeHandlingFromStats(kart.stats);
 
     if (kart.spinoutTimer <= 0 && kart.freezeTimer <= 0 && kart.stallTimer <= 0) {
-      // Crisp Mario Kart drift-hop when pressing drift/jump while grounded
+      // Optional hop/trick jump on keyboard Space/Shift
       if (input.driftJustPressed && kart.grounded && kart.speed > 10.0 && !kart.drifting && !kart.fallen) {
         kart.vy = Math.max(kart.vy, 5.4);
         kart.grounded = false;
@@ -451,7 +450,15 @@ export function stepKartPhysics(
         events.jumped = true;
       }
 
-      if (kart.grounded && input.drift && kart.speed > 13.0 && !kart.drifting && steerInput !== 0) {
+      // Automatic drift engages when steering hard at speed for a short moment (or immediately if holding drift key)
+      if (kart.grounded && kart.speed > 16.5 && !kart.drifting && Math.abs(steerInput) > 0.52) {
+        kart.turnHoldTimer += dt;
+      } else if (Math.abs(steerInput) < 0.35 || !kart.grounded || kart.speed <= 13) {
+        kart.turnHoldTimer = 0;
+      }
+
+      const wantAutoDrift = kart.turnHoldTimer >= 0.24 && Math.abs(steerInput) > 0.52;
+      if (kart.grounded && (input.drift || wantAutoDrift) && kart.speed > 13.0 && !kart.drifting && Math.abs(steerInput) > 0.25) {
         kart.drifting = true;
         kart.driftDir = steerInput > 0 ? 1 : -1;
         kart.driftCharge = 0;
@@ -460,23 +467,21 @@ export function stepKartPhysics(
       }
 
       if (kart.drifting) {
-        const stillDrifting = input.drift && kart.speed > 7.0 && kart.grounded;
+        const sameTurnHeld = Math.sign(steerInput) === kart.driftDir && Math.abs(steerInput) > 0.2;
+        const stillDrifting = kart.speed > 9.0 && kart.grounded && (input.drift || sameTurnHeld);
         if (stillDrifting) {
-          const inwardBonus = steerInput === kart.driftDir ? 1.48 : steerInput === 0 ? 0.94 : 0.45;
+          const inwardBonus = sameTurnHeld
+            ? 0.92 + Math.abs(steerInput) * 0.62
+            : Math.abs(steerInput) < 0.2
+            ? 0.85
+            : 0.45;
           const chargeRate = computeDriftRateFromStats(kart.stats);
           kart.driftCharge += dt * inwardBonus * chargeRate;
           kart.driftTier = getDriftTier(kart.driftCharge);
 
-          const arcRate =
-            kart.driftDir *
-            (0.95 +
-              (kart.steerAngle * kart.driftDir > 0.2
-                ? 0.72 * Math.abs(kart.steerAngle)
-                : kart.steerAngle * kart.driftDir < -0.2
-                ? -0.58 * Math.abs(kart.steerAngle)
-                : 0));
-          kart.heading += arcRate * baseHandle * 0.78 * dt;
-          kart.visualSteer = dampScalar(kart.visualSteer, kart.driftDir * 0.55 + kart.steerAngle * 0.25, 11, dt);
+          const arcMag = 0.68 + 0.72 * Math.max(0.15, Math.abs(kart.steerAngle));
+          kart.heading += kart.driftDir * arcMag * baseHandle * 0.76 * dt;
+          kart.visualSteer = dampScalar(kart.visualSteer, kart.driftDir * 0.52 + kart.steerAngle * 0.22, 11, dt);
         } else {
           if (kart.driftTier > 0) {
             const boost = getDriftReleaseBoost(kart.driftTier);
@@ -490,6 +495,7 @@ export function stepKartPhysics(
           kart.driftDir = 0;
           kart.driftCharge = 0;
           kart.driftTier = 0;
+          kart.turnHoldTimer = 0;
         }
       } else {
         const speedFactor = Math.min(1, Math.abs(kart.speed) / 14);
@@ -551,12 +557,22 @@ export function stepKartPhysics(
         kart.boostStrength = 0;
       }
 
-      if (input.throttle) {
-        const effAccel = kart.boostTimer > 0 || invincible ? accel * 2.1 : kart.onIce ? accel * 0.78 : accel;
-        if (kart.speed < topSpeed) {
-          kart.speed = Math.min(topSpeed, kart.speed + effAccel * dt);
+      const throttleMag =
+        input.throttleAnalog !== undefined
+          ? Math.max(0, Math.min(1, input.throttleAnalog))
+          : input.throttle
+          ? 1
+          : 0;
+
+      if (throttleMag > 0.05) {
+        const effTopSpeed = topSpeed * (0.3 + 0.7 * throttleMag);
+        const effAccel =
+          (kart.boostTimer > 0 || invincible ? accel * 2.1 : kart.onIce ? accel * 0.78 : accel) *
+          (0.42 + 0.58 * throttleMag);
+        if (kart.speed < effTopSpeed) {
+          kart.speed = Math.min(effTopSpeed, kart.speed + effAccel * dt);
         } else {
-          kart.speed = dampScalar(kart.speed, topSpeed, 3.2, dt);
+          kart.speed = dampScalar(kart.speed, effTopSpeed, 3.2, dt);
         }
       } else if (input.brake) {
         if (kart.speed > 1.0) {
@@ -584,26 +600,30 @@ export function stepKartPhysics(
   kart.z += (fz * kart.speed + rz * kart.lateralSpeed) * dt;
 
   // Guardrail / Drop-off Edge Physics
+  // Visual guardrail mesh in sceneBuilder.ts sits at trackHalfW + 4.3, so clamp strictly inside it (+3.15)
   const afterNear = findNearestTrackSample(samples, kart.x, kart.z, nearest.index);
-  const barrierLimit = trackHalfW + 1.9;
-  const fallLimit = trackHalfW + 5.8;
+  const wallLimit = trackHalfW + 3.15;
+  const fallLimit = trackHalfW + 5.2;
 
-  // If kart clips outside elevated edge past soft kerb/shoulder:
-  // Either bounce gently off guardrail (when staying upright on flat road) OR tumble down off the side!
-  const isElevatedDrop = afterNear.sample.y > 4.5 && (circuit.biome === 'coast' || circuit.biome === 'volcano' || circuit.biome === 'canyon' || circuit.biome === 'alpine');
-  if (!isElevatedDrop && afterNear.distXZ > barrierLimit + 2.8) {
-    // Guardrail bounce reflection
+  const isElevatedDrop =
+    afterNear.sample.y > 4.5 &&
+    (circuit.biome === 'coast' || circuit.biome === 'volcano' || circuit.biome === 'canyon' || circuit.biome === 'alpine');
+  if (!isElevatedDrop && afterNear.distXZ > wallLimit) {
     const sign = afterNear.signedLateral >= 0 ? 1 : -1;
-    const wallDist = barrierLimit + 2.6;
-    kart.x = afterNear.sample.x + afterNear.sample.rx * sign * wallDist;
-    kart.z = afterNear.sample.z + afterNear.sample.rz * sign * wallDist;
-    // Reflect heading back parallel to road tangent
+    kart.x = afterNear.sample.x + afterNear.sample.rx * sign * wallLimit;
+    kart.z = afterNear.sample.z + afterNear.sample.rz * sign * wallLimit;
+    // Slide cleanly along the guardrail tangent without clipping inside or stalling
     const tangentHeading = computeTrackHeading(afterNear.sample);
     const diff = normalizeAngleDiff(tangentHeading - kart.heading);
-    kart.heading += diff * 0.35;
-    if (Math.abs(kart.speed) > 10) {
+    const outwardDot = fx * (afterNear.sample.rx * sign) + fz * (afterNear.sample.rz * sign);
+    kart.heading += diff * (outwardDot > 0.25 ? 0.56 : 0.34);
+    kart.lateralSpeed *= 0.25;
+    if (outwardDot > 0.2 && Math.abs(kart.speed) > 9 && kart.obstacleCooldown <= 0) {
       events.wallHit = Math.min(1, Math.abs(kart.speed) / 36);
-      kart.speed *= 0.82;
+      kart.speed *= 0.86;
+      kart.obstacleCooldown = 0.26;
+    } else if (outwardDot > 0.05) {
+      kart.speed *= 0.985;
     }
   } else if (isElevatedDrop && afterNear.distXZ > fallLimit && kart.y <= afterNear.sample.y + 1.2) {
     // Kart slipped off elevated shoulder side — falls with gravity until auto-recovered!
@@ -665,31 +685,44 @@ export function stepKartPhysics(
     events.recovered = true;
   }
 
-  // Track obstacle collisions (barrels, boulders, cones)
+  // Track obstacle collisions (barrels, boulders, cones) with tangential deflection & cooldown
   for (const obs of circuit.obstacles) {
     const os = sampleTrackAtT(samples, obs.t);
     const ox = os.x + os.rx * obs.lateralOffset;
     const oz = os.z + os.rz * obs.lateralOffset;
-    const radius = obs.kind === 'boulder' ? 2.1 : obs.kind === 'barrel' ? 1.55 : 1.1;
+    const radius = obs.kind === 'boulder' ? 2.15 : obs.kind === 'barrel' ? 1.45 : 1.05;
+    const minSep = radius + 1.25;
     const dx = kart.x - ox;
     const dz = kart.z - oz;
     const d = Math.hypot(dx, dz);
-    if (d < radius + 1.0 && Math.abs(kart.y - os.y) < 2.2) {
-      if (kart.shieldTimer > 0) {
-        // Shield plows right through!
+    if (d < minSep && Math.abs(kart.y - os.y) < 2.2) {
+      if (kart.shieldTimer > 0 || kart.starTimer > 0) {
+        // Shield or Star plows right through!
         continue;
       }
       const nx = d > 0.01 ? dx / d : os.rx;
       const nz = d > 0.01 ? dz / d : os.rz;
-      kart.x = ox + nx * (radius + 1.15);
-      kart.z = oz + nz * (radius + 1.15);
-      if (obs.kind === 'cone') {
-        kart.speed *= 0.92;
-      } else {
-        kart.speed *= 0.62;
-        events.wallHit = Math.max(events.wallHit, 0.75);
-        if (obs.kind === 'boulder' && kart.stats.weight < 8) {
-          kart.spinoutTimer = Math.max(kart.spinoutTimer, 0.65);
+      // Compute tangential slide around center so dead-center hits never wedge
+      const sideSign = dx * os.rx + dz * os.rz >= 0 ? 1 : -1;
+      const tx = os.rx * sideSign;
+      const tz = os.rz * sideSign;
+      kart.x = ox + nx * (minSep + 0.08) + tx * 0.14;
+      kart.z = oz + nz * (minSep + 0.08) + tz * 0.14;
+
+      const movingInto = fx * kart.speed * nx + fz * kart.speed * nz < -0.5;
+      if (movingInto && kart.obstacleCooldown <= 0) {
+        kart.obstacleCooldown = 0.4;
+        if (obs.kind === 'cone') {
+          kart.speed *= 0.92;
+        } else {
+          kart.speed *= 0.68;
+          events.wallHit = Math.max(events.wallHit, 0.72);
+          // Steer subtly around the obstacle along the track tangent
+          const tangentHeading = computeTrackHeading(os);
+          kart.heading += normalizeAngleDiff(tangentHeading - kart.heading) * 0.25;
+          if (obs.kind === 'boulder' && kart.stats.weight < 7 && kart.invulnTimer <= 0) {
+            kart.spinoutTimer = Math.max(kart.spinoutTimer, 0.55);
+          }
         }
       }
     }
@@ -921,9 +954,13 @@ export function stepKartBattlePhysics(
     }
     kart.speed = dampScalar(kart.speed, 0, 4.0, dt);
     kart.drifting = false;
+    kart.turnHoldTimer = 0;
   } else {
-    const steerInput = (input.left ? 1 : 0) - (input.right ? 1 : 0);
-    kart.steerAngle = dampScalar(kart.steerAngle, steerInput, steerInput !== 0 ? 12.5 : 18.0, dt);
+    const steerInput =
+      input.steerAnalog !== undefined && Math.abs(input.steerAnalog) > 0.02
+        ? Math.max(-1, Math.min(1, input.steerAnalog))
+        : (input.left ? 1 : 0) - (input.right ? 1 : 0);
+    kart.steerAngle = dampScalar(kart.steerAngle, steerInput, Math.abs(steerInput) > 0.05 ? 12.5 : 18.0, dt);
     const baseHandle = computeHandlingFromStats(kart.stats) * 1.15;
 
     if (input.driftJustPressed && kart.grounded && kart.speed > 8) {
@@ -933,7 +970,14 @@ export function stepKartBattlePhysics(
       events.jumped = true;
     }
 
-    if (kart.grounded && input.drift && kart.speed > 12 && !kart.drifting && steerInput !== 0) {
+    if (kart.grounded && kart.speed > 12 && !kart.drifting && Math.abs(steerInput) > 0.52) {
+      kart.turnHoldTimer += dt;
+    } else if (Math.abs(steerInput) < 0.35 || !kart.grounded || kart.speed <= 10) {
+      kart.turnHoldTimer = 0;
+    }
+
+    const wantAutoDrift = kart.turnHoldTimer >= 0.24 && Math.abs(steerInput) > 0.52;
+    if (kart.grounded && (input.drift || wantAutoDrift) && kart.speed > 11 && !kart.drifting && Math.abs(steerInput) > 0.25) {
       kart.drifting = true;
       kart.driftDir = steerInput > 0 ? 1 : -1;
       kart.driftCharge = 0;
@@ -942,11 +986,12 @@ export function stepKartBattlePhysics(
     }
 
     if (kart.drifting) {
-      if (input.drift && kart.speed > 6 && kart.grounded) {
-        kart.driftCharge += dt * (steerInput === kart.driftDir ? 1.5 : 0.9);
+      const sameTurnHeld = Math.sign(steerInput) === kart.driftDir && Math.abs(steerInput) > 0.2;
+      if (kart.speed > 7 && kart.grounded && (input.drift || sameTurnHeld)) {
+        kart.driftCharge += dt * (sameTurnHeld ? 0.95 + Math.abs(steerInput) * 0.6 : 0.85);
         kart.driftTier = getDriftTier(kart.driftCharge);
-        kart.heading += kart.driftDir * (1.05 + Math.abs(kart.steerAngle) * 0.55) * baseHandle * 0.72 * dt;
-        kart.visualSteer = dampScalar(kart.visualSteer, kart.driftDir * 0.55, 11, dt);
+        kart.heading += kart.driftDir * (0.85 + Math.abs(kart.steerAngle) * 0.6) * baseHandle * 0.72 * dt;
+        kart.visualSteer = dampScalar(kart.visualSteer, kart.driftDir * 0.52, 11, dt);
       } else {
         if (kart.driftTier > 0) {
           const b = getDriftReleaseBoost(kart.driftTier);
@@ -959,6 +1004,7 @@ export function stepKartBattlePhysics(
         kart.driftDir = 0;
         kart.driftCharge = 0;
         kart.driftTier = 0;
+        kart.turnHoldTimer = 0;
       }
     } else {
       const speedFactor = Math.min(1, Math.abs(kart.speed) / 10);
@@ -978,8 +1024,16 @@ export function stepKartBattlePhysics(
       kart.boostStrength = 0;
     }
 
-    if (input.throttle) {
-      kart.speed = kart.speed < topSpeed ? Math.min(topSpeed, kart.speed + accel * dt) : dampScalar(kart.speed, topSpeed, 3.2, dt);
+    const throttleMag =
+      input.throttleAnalog !== undefined
+        ? Math.max(0, Math.min(1, input.throttleAnalog))
+        : input.throttle
+        ? 1
+        : 0;
+    if (throttleMag > 0.05) {
+      const effTop = topSpeed * (0.3 + 0.7 * throttleMag);
+      const effAccel = accel * (0.42 + 0.58 * throttleMag);
+      kart.speed = kart.speed < effTop ? Math.min(effTop, kart.speed + effAccel * dt) : dampScalar(kart.speed, effTop, 3.2, dt);
     } else if (input.brake) {
       kart.speed = kart.speed > 1 ? Math.max(0, kart.speed - accel * 1.9 * dt) : Math.max(-14, kart.speed - accel * 0.8 * dt);
     } else {

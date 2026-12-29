@@ -208,10 +208,12 @@ export interface KartPhysicsState {
   fallen: boolean;          // true when kart dropped off track / outside safe margin
   recoverTimer: number;     // active recovery lift animation seconds remaining
   invulnTimer: number;      // brief post-recovery blink protection
+  obstacleCooldown: number; // prevents chained obstacle/wall impact hits
   drifting: boolean;
   driftDir: -1 | 0 | 1;
   driftCharge: number;
   driftTier: 0 | 1 | 2 | 3;
+  turnHoldTimer: number;
   boostTimer: number;
   boostStrength: number;
   spinoutTimer: number;
@@ -230,7 +232,6 @@ export interface KartPhysicsState {
   iceCharges: number;       // remaining charges on ice flower
   slipstreamCharge: number;
   item: ItemType | null;
-  secondaryItem: ItemType | null;
   itemRouletteTimer: number;
   coins: number;
   battleBalloons: number;
@@ -257,9 +258,11 @@ export interface KartPhysicsState {
 
 export interface ControlInput {
   throttle: boolean;
+  throttleAnalog?: number; // 0..1 from 360° central touch joystick
   brake: boolean;
   left: boolean;
   right: boolean;
+  steerAnalog?: number; // +1 = left, -1 = right (from central touch joystick)
   drift: boolean;
   useItem: boolean;
   itemJustPressed: boolean;
@@ -322,7 +325,6 @@ export interface PlayerHudSnapshot {
   coins: number;
   maxCoins: number;
   item: ItemType | null;
-  secondaryItem: ItemType | null;
   itemCharges: number;
   itemSpinning: boolean;
   rearGuardActive: boolean;

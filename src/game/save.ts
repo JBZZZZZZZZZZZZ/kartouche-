@@ -3,6 +3,7 @@ import { createDefaultMultiDeviceConfig } from './trackMath';
 import type { CareerSave, CupId, MedalTier } from './types';
 
 const STORAGE_KEY = 'kartouche_career_v2';
+const JOYSTICK_MIGRATION_KEY = 'kartouche_joy_v1';
 
 export const MEDAL_ORDER: Record<MedalTier, number> = {
   none: 0,
@@ -28,7 +29,7 @@ export function createDefaultCareer(): CareerSave {
     ghostsByCircuit: {},
     players: DEFAULT_PLAYERS.map((p) => ({ ...p })),
     multiDevice: createDefaultMultiDeviceConfig(1, 1),
-    autoThrottle: true,
+    autoThrottle: false,
     smartSteering: false,
     engineClass: '150cc',
     battleVariant: 'balloon',
@@ -63,9 +64,16 @@ export function loadCareer(): CareerSave {
         }
       : defaults.multiDevice;
 
+    let autoThrottle = parsed.autoThrottle ?? defaults.autoThrottle;
+    if (!window.localStorage.getItem(JOYSTICK_MIGRATION_KEY)) {
+      autoThrottle = false;
+      window.localStorage.setItem(JOYSTICK_MIGRATION_KEY, '1');
+    }
+
     return {
       ...defaults,
       ...parsed,
+      autoThrottle,
       players: mergedPlayers,
       multiDevice: md,
       unlockedKartIds: Array.isArray(parsed.unlockedKartIds)

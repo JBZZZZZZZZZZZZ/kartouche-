@@ -895,3 +895,91 @@ export function buildCompositeKartRig(
     balloonMeshes,
   };
 }
+
+export function buildCharacterPreviewRig(characterId: string): THREE.Group {
+  const char = getCharacterById(characterId);
+  const root = new THREE.Group();
+
+  const helmetMat = new THREE.MeshPhysicalMaterial({
+    color: char.helmetHex,
+    metalness: 0.15,
+    roughness: 0.18,
+    clearcoat: 1.0,
+  });
+  const suitMat = new THREE.MeshStandardMaterial({
+    color: char.suitHex,
+    metalness: 0.25,
+    roughness: 0.44,
+  });
+  const visorMat = new THREE.MeshStandardMaterial({
+    color: char.visorHex,
+    metalness: 0.9,
+    roughness: 0.08,
+  });
+  const accentMat = new THREE.MeshPhysicalMaterial({
+    color: char.suitHex,
+    metalness: 0.42,
+    roughness: 0.24,
+    clearcoat: 0.85,
+  });
+  const bootMat = new THREE.MeshStandardMaterial({
+    color: '#1e293b',
+    metalness: 0.2,
+    roughness: 0.55,
+  });
+
+  // Standing legs & boots so the driver looks complete on the 360° turntable
+  [-0.14, 0.14].forEach((lx) => {
+    const leg = new THREE.Mesh(new THREE.CapsuleGeometry(0.095, 0.28, 6, 10), suitMat);
+    leg.position.set(lx, 0.34, 0);
+    leg.castShadow = true;
+    root.add(leg);
+
+    const boot = new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.14, 0.32), bootMat);
+    boot.position.set(lx, 0.08, -0.04);
+    root.add(boot);
+  });
+
+  // Expressive arms with gloves matching helmet tint
+  [-0.36, 0.36].forEach((ax) => {
+    const arm = new THREE.Mesh(new THREE.CapsuleGeometry(0.08, 0.24, 6, 10), suitMat);
+    arm.position.set(ax, 0.72, -0.02);
+    arm.rotation.z = ax > 0 ? -0.35 : 0.35;
+    root.add(arm);
+
+    const glove = new THREE.Mesh(new THREE.SphereGeometry(0.1, 10, 8), helmetMat);
+    glove.position.set(ax > 0 ? ax + 0.09 : ax - 0.09, 0.56, -0.05);
+    root.add(glove);
+  });
+
+  // Reuse the exact in-race upper torso, helmet, visor & crest silhouette
+  addDriverWithCharacter(
+    root,
+    0.5,
+    0,
+    helmetMat,
+    suitMat,
+    visorMat,
+    accentMat,
+    char.crestStyle,
+    false,
+    0
+  );
+
+  // Subtle grounded contact shadow disc
+  const shadow = new THREE.Mesh(
+    new THREE.PlaneGeometry(1.5, 1.5),
+    new THREE.MeshBasicMaterial({
+      map: getSharedShadowTex(),
+      transparent: true,
+      depthWrite: false,
+      opacity: 0.55,
+    })
+  );
+  shadow.rotation.x = -Math.PI / 2;
+  shadow.position.y = 0.01;
+  root.add(shadow);
+
+  return root;
+}
+
