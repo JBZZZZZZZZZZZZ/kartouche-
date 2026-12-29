@@ -1,0 +1,2649 @@
+import * as THREE from 'three';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import { KartAudio } from './audio';
+import {
+  AI_ROSTER,
+  ENGINE_CLASSES,
+  getCharacterById,
+  getCircuitById,
+  getKartById,
+  getPaintById,
+  GP_POINTS,
+  MAX_RACE_COINS,
+} from './catalog';
+import { buildBattleArenaScene, type BattleArenaExtras } from './battleArena';
+import { buildCompositeKartRig, type KartRig } from './kartBuilder';
+import type { CompactKartStatePacket, ItemEventSyncPacket, LocalSyncClient } from './localSync';
+import {
+  advanceKartItemQueue,
+  BATTLE_ARENA_RADIUS,
+  buildAiControlInput,
+  createInitialKartState,
+  evaluateMedal,
+  evaluateStartBoost,
+  grantItemToKart,
+  isRearGuardItem,
+  recoverKartToTrack,
+  resolveKartCollisions,
+  rollWeightedItem,
+  sortKartsByRank,
+  sortKartsForBattle,
+  stepKartBattlePhysics,
+  stepKartPhysics,
+} from './physics';
+import { buildCircuitScene, type SceneAssets } from './sceneBuilder';
+import { createNameTagSprite } from './textures';
+import {
+  buildTrackSamples,
+  computeMinimapPoints,
+  computeTrackHeading,
+  findNearestTrackSample,
+  normalizeAngleDiff,
+  sampleTrackAtT,
+  type TrackSample,
+} from './trackMath';
+import type {
+  BattleVariant,
+  CameraMode,
+  CareerSave,
+  CircuitDef,
+  ControlInput,
+  EngineClass,
+  GameMode,
+  GhostSample,
+  ItemType,
+  KartPhysicsState,
+  MinimapPoint,
+  MinimapRacer,
+  PlayerHudSnapshot,
+  RaceResultEntry,
+} from './types';
+
+interface Particle {
+  active: boolean;
+  x: number;
+  y: number;
+  z: number;
+  vx: number;
+  vy: number;
+  vz: number;
+  life: number;
+  maxLife: number;
+  size: number;
+  color: THREE.Color;
+}
+
+type ProjectileKind = 'green-shell' | 'red-shell' | 'blue-shell' | 'bob-omb' | 'ice-orb';
+
+interface ActiveProjectile {
+  kind: ProjectileKind;
+  mesh: THREE.Group;
+  ownerId: number;
+  x: number;
+  y: number;
+  z: number;
+  vy: number;
+  heading: number;
+  speed: number;
+  life: number;
+  bouncesLeft: number;
+  bounceCooldown: number;
+  sampleHintIdx: number;
+  targetId?: number;
+}
+
+interface BananaHazard {
+  mesh: THREE.Group;
+  ownerId: number;
+  x: number;
+  y: number;
+  z: number;
+  life: number;
+}
+
+interface ShockwaveRing {
+  mesh: THREE.Mesh;
+  life: number;
+  maxLife: number;
+  maxScale: number;
+}
+
+interface TouchPadState {
+  left: boolean;
+  right: boolean;
+  throttle: boolean;
+  brake: boolean;
+  drift: boolean;
+  item: boolean;
+  itemJust: boolean;
+  driftJust: boolean;
+  recoverJust: boolean;
+}
+
+interface BannerState {
+  text: string;
+  ttl: number;
+}
+
+export interface EngineCallbacks {
+  onHudUpdate: (huds: PlayerHudSnapshot[], minimapRacers: MinimapRacer[]) => void;
+  onMinimapReady: (points: MinimapPoint[]) => void;
+  onRaceFinished: (entries: RaceResultEntry[], ghostRecording: GhostSample[]) => void;
+  onContextLost: (lost: boolean) => void;
+}
+
+const MAX_PARTICLES = 220;
+const _dummy = new THREE.Object3D();
+const _tmpCamPos = new THREE.Vector3();
+const _tmpLook = new THREE.Vector3();
+const _tmpColor = new THREE.Color();
+
+function makeEmptyTouch(): TouchPadState {
+  return {
+    left: false,
+    right: false,
+    throttle: false,
+    brake: false,
+    drift: false,
+    item: false,
+    itemJust: false,
+    driftJust: false,
+    recoverJust: false,
+  };
+}
+
+function hashSeed(str: string): number {
+  let h = 2166136261 >>> 0;
+  for (let i = 0; i < str.length; i++) {
+    h ^= str.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return h >>> 0;
+}
+
+function mulberry32(seed: number): () => number {
+  let a = seed >>> 0;
+  return () => {
+    a |= 0;
+    a = (a + 0x6d2b79f5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+function detectSoftwareWebGL(): boolean {
+  if (typeof document === 'undefined') return true;
+  try {
+    const gl = document.createElement('canvas').getContext('webgl2');
+    if (!gl) return true;
+    const ext = gl.getExtension('WEBGL_debug_renderer_info');
+    const param = ext ? ext.UNMASKED_RENDERER_WEBGL : gl.RENDERER;
+    const gpu = String(gl.getParameter(param));
+    gl.getExtension('WEBGL_lose_context')?.loseContext();
+    return /SwiftShader|llvmpipe|softpipe|Software|Basic Render/i.test(gpu);
+  } catch {
+    return true;
+  }
+}
+
+function disposeSceneHierarchy(scene: THREE.Scene): void {
+  scene.traverse((obj) => {
+    const mesh = obj as THREE.Mesh;
+    if (mesh.isMesh) {
+      mesh.geometry?.dispose();
+      const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+      for (const m of mats) {
+        if (!m) continue;
+        const rec = m as unknown as Record<string, unknown>;
+        ['map', 'bumpMap', 'roughnessMap', 'metalnessMap', 'emissiveMap'].forEach((k) => {
+          const t = rec[k];
+          if (t instanceof THREE.Texture) t.dispose();
+        });
+        m.dispose();
+      }
+    } else if (obj instanceof THREE.Sprite) {
+      obj.material.map?.dispose();
+      obj.material.dispose();
+    }
+  });
+}
+
+export class KartEngine {
+  private container: HTMLElement;
+  private callbacks: EngineCallbacks;
+  private renderer: THREE.WebGLRenderer;
+  private isSoftwareGl: boolean;
+  private audio: KartAudio;
+  private envTex: THREE.Texture;
+
+  private scene!: THREE.Scene;
+  private sceneAssets!: SceneAssets;
+  private circuit!: CircuitDef;
+  private samples: TrackSample[] = [];
+  private toMap: (x: number, z: number) => MinimapPoint = () => ({ x: 50, y: 50 });
+
+  private cams: THREE.PerspectiveCamera[] = [];
+  private camPos: THREE.Vector3[] = [];
+  private camLook: THREE.Vector3[] = [];
+  private camRoll: number[] = [0, 0, 0, 0];
+  private traumas: number[] = [0, 0, 0, 0];
+
+  // Global player slot indices assigned to THIS device (e.g. [0] or [1, 2] or [0,1,2,3])
+  private localSlots: number[] = [0];
+  private localKartIndices: number[] = [0];
+
+  // Optional native Bluetooth / Nearby Connections live peer sync
+  private syncClient: LocalSyncClient | null = null;
+  private syncUnsub: (() => void) | null = null;
+  private remoteStates = new Map<number, { pkt: CompactKartStatePacket; receivedAt: number }>();
+  private syncEventCounter = 0;
+
+  private karts: KartPhysicsState[] = [];
+  private rigs: KartRig[] = [];
+  private ghostRig: KartRig | null = null;
+  private ghostPlayback: GhostSample[] = [];
+  private ghostRecording: GhostSample[] = [];
+  private ghostSampleTimer = 0;
+
+  private greenShells: ActiveProjectile[] = [];
+  private bananaHazards: BananaHazard[] = [];
+  private shockwaves: ShockwaveRing[] = [];
+  private rng: () => number = Math.random;
+
+  private particleInst!: THREE.InstancedMesh;
+  private particles: Particle[] = [];
+  private particleCursor = 0;
+
+  private mode: GameMode = 'grand-prix';
+  private battleVariant: BattleVariant = 'balloon';
+  private battleTimeLeft = 90;
+  private battleExtras: BattleArenaExtras | null = null;
+  private shineHolderId: number | null = null;
+  private shinePos = { x: 0, z: 0 };
+  private shinePickupCooldown = 0;
+  private engineClass: EngineClass = '150cc';
+  private totalLaps = 3;
+  private cameraMode: CameraMode = 'dynamic';
+  private phase: 'title' | 'racing' | 'paused' | 'finished' = 'title';
+
+  private countdownTimer = 0;
+  private lastCountdownInt = 4;
+  private throttlePressCountdown: (number | null)[] = [null, null, null, null];
+  private raceTime = 0;
+  private attractAngle = 0;
+  private hitstopTimer = 0;
+  private hudTimer = 0;
+  private lapBanners: (BannerState | null)[] = [null, null, null, null, null, null];
+  private eventBanners: (BannerState | null)[] = [null, null, null, null, null, null];
+
+  private keysHeld = new Set<string>();
+  private keyJustPressed = new Set<string>();
+  private touchStates: TouchPadState[] = [
+    makeEmptyTouch(),
+    makeEmptyTouch(),
+    makeEmptyTouch(),
+    makeEmptyTouch(),
+  ];
+  private autoThrottle = true;
+  private smartSteering = false;
+
+  private isCoarsePointer = false;
+  private accumulator = 0;
+  private lastHudKey = '';
+  private frameId = 0;
+  private lastFrameMs = 0;
+  private disposed = false;
+  private resizeObserver: ResizeObserver;
+
+  private sharedShellDomeGeo = new THREE.SphereGeometry(0.76, 12, 8, 0, Math.PI * 2, 0, Math.PI * 0.58);
+  private sharedShellRimGeo = new THREE.TorusGeometry(0.72, 0.16, 6, 14);
+  private sharedShellStripeGeo = new THREE.SphereGeometry(0.52, 7, 5, 0, Math.PI * 2, 0, Math.PI * 0.36);
+  private sharedShellDomeMat = new THREE.MeshStandardMaterial({ color: '#16a34a', roughness: 0.22, metalness: 0.18 });
+  private sharedRedShellMat = new THREE.MeshStandardMaterial({ color: '#dc2626', roughness: 0.22, metalness: 0.22 });
+  private sharedBlueShellMat = new THREE.MeshStandardMaterial({ color: '#2563eb', roughness: 0.2, metalness: 0.28 });
+  private sharedShellRimMat = new THREE.MeshStandardMaterial({ color: '#f8fafc', roughness: 0.35 });
+  private sharedShellStripeMat = new THREE.MeshBasicMaterial({ color: '#4ade80', wireframe: true });
+  private sharedRedStripeMat = new THREE.MeshBasicMaterial({ color: '#fca5a5', wireframe: true });
+  private sharedBlueStripeMat = new THREE.MeshBasicMaterial({ color: '#93c5fd', wireframe: true });
+  private sharedBananaFlapGeo = new THREE.ConeGeometry(0.32, 1.05, 6);
+  private sharedBananaCoreGeo = new THREE.CylinderGeometry(0.18, 0.34, 0.72, 7);
+  private sharedBananaStemGeo = new THREE.CylinderGeometry(0.08, 0.12, 0.28, 5);
+  private sharedBananaPeelMat = new THREE.MeshStandardMaterial({ color: '#facc15', roughness: 0.32, metalness: 0.05 });
+  private sharedBananaStemMat = new THREE.MeshStandardMaterial({ color: '#451a03', roughness: 0.85 });
+  private sharedBombGeo = new THREE.SphereGeometry(0.68, 12, 10);
+  private sharedBombMat = new THREE.MeshStandardMaterial({ color: '#0f172a', roughness: 0.4, metalness: 0.65 });
+  private sharedBombFuseMat = new THREE.MeshBasicMaterial({ color: '#fb923c' });
+  private sharedIceOrbGeo = new THREE.IcosahedronGeometry(0.55, 0);
+  private sharedIceOrbMat = new THREE.MeshStandardMaterial({
+    color: '#67e8f9',
+    emissive: '#0ea5e9',
+    emissiveIntensity: 0.6,
+    roughness: 0.1,
+  });
+
+  private careerSnapshot: CareerSave;
+
+  constructor(container: HTMLElement, initialCareer: CareerSave, callbacks: EngineCallbacks) {
+    this.container = container;
+    this.careerSnapshot = initialCareer;
+    this.callbacks = callbacks;
+    this.isSoftwareGl = detectSoftwareWebGL();
+    this.audio = new KartAudio();
+    this.audio.setEnabled(initialCareer.audioEnabled);
+    this.cameraMode = initialCareer.cameraMode;
+    this.engineClass = initialCareer.engineClass;
+    this.battleVariant = initialCareer.battleVariant ?? 'balloon';
+    this.totalLaps = initialCareer.lapsCount;
+    this.autoThrottle = initialCareer.autoThrottle;
+    this.smartSteering = Boolean(initialCareer.smartSteering);
+
+    this.isCoarsePointer = this.isTouchDeviceHint();
+    this.renderer = new THREE.WebGLRenderer({
+      antialias: !this.isSoftwareGl && !this.isCoarsePointer,
+      powerPreference: 'high-performance',
+    });
+    this.renderer.outputColorSpace = THREE.SRGBColorSpace;
+    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    this.renderer.toneMappingExposure = 0.96;
+    const maxDpr = this.isSoftwareGl ? 1 : this.isCoarsePointer ? 1.5 : 2;
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, maxDpr));
+    this.renderer.shadowMap.enabled = !this.isSoftwareGl && !this.isCoarsePointer;
+    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.setSize(container.clientWidth || 1280, container.clientHeight || 720);
+    container.appendChild(this.renderer.domElement);
+
+    this.renderer.domElement.addEventListener('webglcontextlost', this.handleContextLost);
+    this.renderer.domElement.addEventListener('webglcontextrestored', this.handleContextRestored);
+
+    const pmrem = new THREE.PMREMGenerator(this.renderer);
+    this.envTex = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+    pmrem.dispose();
+
+    for (let i = 0; i < 4; i++) {
+      this.cams.push(new THREE.PerspectiveCamera(64, 16 / 9, 0.3, 1280));
+      this.camPos.push(new THREE.Vector3());
+      this.camLook.push(new THREE.Vector3());
+    }
+
+    this.initParticlePoolData();
+    this.loadCircuit(initialCareer.selectedCircuitId, 'title', initialCareer);
+
+    this.resizeObserver = new ResizeObserver(() => this.handleResize());
+    this.resizeObserver.observe(container);
+    window.addEventListener('keydown', this.handleKeyDown);
+    window.addEventListener('keyup', this.handleKeyUp);
+    window.addEventListener('pointerdown', this.handleFirstGesture, { passive: true });
+    window.addEventListener('blur', this.handleWindowBlur);
+    document.addEventListener('visibilitychange', this.handleWindowBlur);
+
+    this.lastFrameMs = performance.now();
+    this.scheduleNextTick();
+  }
+
+  private handleFirstGesture = () => {
+    this.audio.unlock();
+  };
+
+  private initParticlePoolData(): void {
+    this.particles = Array.from({ length: MAX_PARTICLES }, () => ({
+      active: false,
+      x: 0,
+      y: -999,
+      z: 0,
+      vx: 0,
+      vy: 0,
+      vz: 0,
+      life: 0,
+      maxLife: 1,
+      size: 0.2,
+      color: new THREE.Color('#ffffff'),
+    }));
+  }
+
+  private spawnParticle(
+    x: number,
+    y: number,
+    z: number,
+    vx: number,
+    vy: number,
+    vz: number,
+    colorHex: string,
+    life = 0.45,
+    size = 0.24
+  ): void {
+    const p = this.particles[this.particleCursor];
+    this.particleCursor = (this.particleCursor + 1) % MAX_PARTICLES;
+    p.active = true;
+    p.x = x;
+    p.y = y;
+    p.z = z;
+    p.vx = vx;
+    p.vy = vy;
+    p.vz = vz;
+    p.life = life;
+    p.maxLife = life;
+    p.size = size;
+    p.color.set(colorHex);
+  }
+
+  loadCircuit(
+    circuitId: string,
+    targetPhase: 'title' | 'racing',
+    career: CareerSave,
+    options?: { mode?: GameMode; engineClass?: EngineClass; laps?: number; battleVariant?: BattleVariant }
+  ): void {
+    this.careerSnapshot = career;
+    if (options?.mode) this.mode = options.mode;
+    if (options?.engineClass) this.engineClass = options.engineClass;
+    if (options?.laps) this.totalLaps = options.laps;
+    if (options?.battleVariant) this.battleVariant = options.battleVariant;
+    else this.battleVariant = career.battleVariant ?? 'balloon';
+    this.autoThrottle = career.autoThrottle;
+    this.smartSteering = Boolean(career.smartSteering);
+
+    const isBattle = this.mode === 'battle' && targetPhase === 'racing';
+    const isMirror = Boolean(ENGINE_CLASSES[this.engineClass].mirror) && !isBattle;
+
+    // Seed PRNG deterministically from roomCode so offline phones share consistent rolls
+    this.rng = mulberry32(hashSeed(`${career.multiDevice.roomCode}_${circuitId}_${this.engineClass}_${this.mode}`));
+
+    if (this.scene) {
+      this.greenShells.forEach((s) => this.scene.remove(s.mesh));
+      this.bananaHazards.forEach((b) => this.scene.remove(b.mesh));
+      disposeSceneHierarchy(this.scene);
+    }
+
+    this.greenShells = [];
+    this.bananaHazards = [];
+    this.shockwaves = [];
+    this.lastHudKey = '';
+    this.battleExtras = null;
+    this.shineHolderId = null;
+    this.shinePos = { x: 0, z: 0 };
+    this.shinePickupCooldown = 0;
+    this.battleTimeLeft = this.battleVariant === 'shine' ? 120 : 90;
+
+    this.circuit = getCircuitById(circuitId);
+    this.samples = buildTrackSamples(this.circuit, 420, isMirror);
+    if (isBattle) {
+      const r = BATTLE_ARENA_RADIUS;
+      this.toMap = (x, z) => ({
+        x: 50 + (x / (r * 1.15)) * 42,
+        y: 50 + (z / (r * 1.15)) * 42,
+      });
+      const ringPts: MinimapPoint[] = Array.from({ length: 32 }, (_, idx) => {
+        const a = (idx / 32) * Math.PI * 2;
+        return { x: 50 + Math.cos(a) * 40, y: 50 + Math.sin(a) * 40 };
+      });
+      this.callbacks.onMinimapReady(ringPts);
+    } else {
+      const mini = computeMinimapPoints(this.samples);
+      this.toMap = mini.toMap;
+      this.callbacks.onMinimapReady(mini.points);
+    }
+
+    this.scene = new THREE.Scene();
+    this.scene.environment = this.envTex;
+    if (isBattle) {
+      const arena = buildBattleArenaScene(this.scene, this.renderer, this.circuit, this.battleVariant, this.isSoftwareGl);
+      this.sceneAssets = arena;
+      this.battleExtras = {
+        shineMesh: arena.shineMesh,
+        pillars: arena.pillars,
+        boostPads: arena.boostPads,
+      };
+    } else {
+      this.sceneAssets = buildCircuitScene(this.scene, this.renderer, this.circuit, this.samples, this.isSoftwareGl);
+    }
+
+    // Pooled instanced particle system
+    const pGeo = new THREE.BoxGeometry(1, 1, 1);
+    const pMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
+    this.particleInst = new THREE.InstancedMesh(pGeo, pMat, MAX_PARTICLES);
+    this.particleInst.frustumCulled = false;
+    this.particles.forEach((p, idx) => {
+      p.active = false;
+      _dummy.position.set(0, -999, 0);
+      _dummy.scale.setScalar(0.001);
+      _dummy.updateMatrix();
+      this.particleInst.setMatrixAt(idx, _dummy.matrix);
+      this.particleInst.setColorAt(idx, p.color);
+    });
+    this.particleInst.instanceMatrix.needsUpdate = true;
+    if (this.particleInst.instanceColor) this.particleInst.instanceColor.needsUpdate = true;
+    this.scene.add(this.particleInst);
+
+    // Resolve which human slots belong to THIS device
+    const isTT = this.mode === 'time-trial';
+    const md = career.multiDevice;
+    const mySeat = md.devices[Math.min(md.devices.length - 1, Math.max(0, md.myDeviceIndex))];
+    if (isTT) {
+      this.localSlots = [0];
+    } else if (mySeat && mySeat.playerSlots.length > 0 && md.totalPlayers > 1) {
+      this.localSlots = mySeat.playerSlots.slice(0, 4);
+    } else if (this.mode === 'split') {
+      this.localSlots = [0, 1];
+    } else {
+      this.localSlots = [0];
+    }
+
+    // Build racers (always 6 total karts unless Time Trial)
+    this.karts = [];
+    this.rigs = [];
+    this.ghostRig = null;
+    this.ghostPlayback = [];
+    this.ghostRecording = [];
+    this.ghostSampleTimer = 0;
+
+    const startSample = this.samples[0];
+    const rosterCount = isTT ? 1 : 6;
+    const localSet = new Set(this.localSlots);
+
+    for (let i = 0; i < rosterCount; i++) {
+      const isLocalHuman = localSet.has(i);
+      const isGlobalHuman = !isTT && i < md.totalPlayers;
+      const pCfg = career.players[i] ?? career.players[0];
+      const ai = AI_ROSTER[i % AI_ROSTER.length];
+
+      const name = isGlobalHuman || i === 0 ? pCfg.name : ai.name;
+      const kartId = isGlobalHuman || i === 0 ? pCfg.kartId : ai.kartId;
+      const characterId = isGlobalHuman || i === 0 ? pCfg.characterId : ai.characterId;
+      const paint = getPaintById(isGlobalHuman || i === 0 ? pCfg.paintId : ai.paintId);
+
+      // Put human players at the rear rows for an unobstructed chase camera & exciting overtakes
+      const gridPos = isTT ? 0 : rosterCount - 1 - i;
+      const row = Math.floor(gridPos / 2);
+      const colOffset = isTT ? 0 : gridPos % 2 === 0 ? -2.6 : 2.6;
+
+      const ks = createInitialKartState({
+        id: i,
+        name,
+        isHuman: isLocalHuman,
+        playerSlot: i,
+        characterId,
+        personality: isLocalHuman ? 'line' : ai.personality,
+        kartId,
+        paintHex: paint.hex,
+        accentHex: paint.accentHex,
+        startSample,
+        row,
+        colOffset,
+      });
+
+      if (targetPhase === 'title') {
+        const tAttract = (0.125 + (5 - i) * 0.008) % 1;
+        const s = sampleTrackAtT(this.samples, tAttract);
+        ks.trackT = tAttract;
+        ks.x = s.x + s.rx * (i % 2 === 0 ? -2.4 : 2.4);
+        ks.y = s.y;
+        ks.z = s.z + s.rz * (i % 2 === 0 ? -2.4 : 2.4);
+        ks.heading = computeTrackHeading(s);
+        ks.speed = 28;
+      } else if (isBattle) {
+        // Place karts cleanly on outer ring facing center — clear unobstructed sightline on frame 1!
+        const ang = (i / rosterCount) * Math.PI * 2 + Math.PI / 6;
+        const dist = 45;
+        ks.x = Math.cos(ang) * dist;
+        ks.y = 0;
+        ks.z = Math.sin(ang) * dist;
+        ks.heading = Math.atan2(ks.x, ks.z);
+        ks.speed = 0;
+      }
+
+      const rig = buildCompositeKartRig(kartId, characterId, paint, false);
+      // Floating pseudo badge above rivals & other players (keep P1's own camera uncluttered in solo mode)
+      const hideTagForOwnSolo = !isTT && this.localSlots.length === 1 && isLocalHuman && i === this.localSlots[0];
+      if (!isTT && !hideTagForOwnSolo) {
+        const tag = createNameTagSprite(name, paint.hex);
+        tag.position.set(0, 2.55, 0);
+        rig.root.add(tag);
+        rig.nameTag = tag;
+      }
+      rig.root.position.set(ks.x, ks.y, ks.z);
+      rig.root.rotation.y = ks.heading;
+      this.scene.add(rig.root);
+
+      this.karts.push(ks);
+      this.rigs.push(rig);
+    }
+
+    // Track kart array indices for each local camera slot
+    this.localKartIndices = this.localSlots.map((slot) =>
+      Math.max(0, this.karts.findIndex((k) => k.playerSlot === slot))
+    );
+
+    // Time trial ghost setup
+    if (isTT) {
+      const savedGhost = career.ghostsByCircuit[this.circuit.id];
+      if (savedGhost && savedGhost.length > 2) {
+        this.ghostPlayback = savedGhost;
+        const p1 = career.players[0];
+        const p1Paint = getPaintById(p1.paintId);
+        this.ghostRig = buildCompositeKartRig(
+          p1.kartId,
+          p1.characterId,
+          { ...p1Paint, hex: '#67e8f9', accentHex: '#ffffff' },
+          true
+        );
+        this.scene.add(this.ghostRig.root);
+      }
+    }
+
+    // Snap chase cameras immediately behind each local kart (or heroic attract framing)
+    const snapCam = (k: KartPhysicsState, pos: THREE.Vector3, look: THREE.Vector3, cam: THREE.PerspectiveCamera) => {
+      if (targetPhase === 'title') {
+        const fx = -Math.sin(k.heading);
+        const fz = -Math.cos(k.heading);
+        const rx = -fz;
+        const rz = fx;
+        pos.set(k.x - fx * 15 - rx * 4.5, k.y + 6.2, k.z - fz * 15 - rz * 4.5);
+        look.set(k.x + fx * 10 - rx * 3.0, k.y + 1.4, k.z + fz * 10 - rz * 3.0);
+      } else {
+        pos.set(k.x + Math.sin(k.heading) * 11.4, k.y + 5.2, k.z + Math.cos(k.heading) * 11.4);
+        look.set(k.x - Math.sin(k.heading) * 7.8, k.y + 1.25, k.z - Math.cos(k.heading) * 7.8);
+      }
+      cam.position.copy(pos);
+      cam.lookAt(look);
+    };
+
+    if (targetPhase === 'title') {
+      snapCam(this.karts[2] ?? this.karts[0], this.camPos[0], this.camLook[0], this.cams[0]);
+    } else {
+      this.localKartIndices.forEach((ki, vIdx) => {
+        snapCam(this.karts[ki], this.camPos[vIdx], this.camLook[vIdx], this.cams[vIdx]);
+      });
+    }
+
+    this.phase = targetPhase;
+    this.raceTime = 0;
+    this.countdownTimer = targetPhase === 'racing' ? 2.99 : 0;
+    this.lastCountdownInt = 4;
+    this.throttlePressCountdown = [null, null, null, null];
+    this.hitstopTimer = 0;
+    this.lapBanners = [null, null, null, null, null, null];
+    this.eventBanners = [null, null, null, null, null, null];
+    this.traumas = [0, 0, 0, 0];
+    this.camRoll = [0, 0, 0, 0];
+    this.keysHeld.clear();
+    this.keyJustPressed.clear();
+    this.touchStates = [makeEmptyTouch(), makeEmptyTouch(), makeEmptyTouch(), makeEmptyTouch()];
+    this.remoteStates.clear();
+    this.updateStartLights(3);
+
+    if (!this.isSoftwareGl) {
+      this.renderer.compile(this.scene, this.cams[0]);
+    }
+    this.pushHudSnapshot();
+  }
+
+  private updateStartLights(countdownVal: number | null): void {
+    const mats = this.sceneAssets?.startLightMats;
+    if (!mats || mats.length < 3) return;
+    if (countdownVal === null || countdownVal === 0) {
+      mats.forEach((m) => m.color.set('#10b981'));
+    } else if (countdownVal === 1) {
+      mats[0].color.set('#ef4444');
+      mats[1].color.set('#ef4444');
+      mats[2].color.set('#f5a623');
+    } else if (countdownVal === 2) {
+      mats[0].color.set('#ef4444');
+      mats[1].color.set('#ef4444');
+      mats[2].color.set('#334155');
+    } else {
+      mats[0].color.set('#ef4444');
+      mats[1].color.set('#334155');
+      mats[2].color.set('#334155');
+    }
+  }
+
+  startRace(
+    circuitId: string,
+    mode: GameMode,
+    engineClass: EngineClass,
+    laps: number,
+    career: CareerSave,
+    battleVariant?: BattleVariant
+  ): void {
+    this.loadCircuit(circuitId, 'racing', career, { mode, engineClass, laps, battleVariant });
+  }
+
+  setSyncClient(client: LocalSyncClient | null): void {
+    if (this.syncClient === client) return;
+    if (this.syncUnsub) {
+      this.syncUnsub();
+      this.syncUnsub = null;
+    }
+    this.syncClient = client;
+    this.remoteStates.clear();
+    if (!client) return;
+
+    this.syncUnsub = client.onPacket((pkt) => {
+      if (pkt.type === 'kart:state') {
+        if (this.localSlots.includes(pkt.playerSlot)) return;
+        this.remoteStates.set(pkt.playerSlot, { pkt, receivedAt: performance.now() });
+      } else if (pkt.type === 'item:event') {
+        if (this.localSlots.includes(pkt.playerSlot)) return;
+        this.spawnRemoteItemEvent(pkt);
+      }
+    });
+  }
+
+  private emitItemEvent(kart: KartPhysicsState, item: ItemType, x: number, y: number, z: number, heading: number): void {
+    if (!this.syncClient || !this.syncClient.getSnapshot().connected) return;
+    this.syncEventCounter += 1;
+    this.syncClient.send({
+      type: 'item:event',
+      roomCode: this.syncClient.getRoomCode(),
+      senderId: this.syncClient.getLocalPeerId(),
+      seq: this.syncClient.nextSeq(),
+      eventId: `${this.syncClient.getLocalPeerId()}_${this.syncEventCounter}`,
+      playerSlot: kart.playerSlot,
+      item,
+      x: Number(x.toFixed(2)),
+      y: Number(y.toFixed(2)),
+      z: Number(z.toFixed(2)),
+      heading: Number(heading.toFixed(3)),
+    });
+  }
+
+  private spawnRemoteItemEvent(pkt: ItemEventSyncPacket): void {
+    if (this.phase !== 'racing') return;
+    const owner = this.karts.find((k) => k.playerSlot === pkt.playerSlot);
+    const ownerId = owner ? owner.id : -1;
+    const fx = -Math.sin(pkt.heading);
+    const fz = -Math.cos(pkt.heading);
+    const sampleHintIdx = owner ? Math.floor(owner.trackT * this.samples.length) : 0;
+
+    if (pkt.item === 'ice-flower') {
+      const orbGroup = this.spawnProjectileMesh('ice-orb');
+      orbGroup.position.set(pkt.x, pkt.y, pkt.z);
+      this.scene.add(orbGroup);
+      this.greenShells.push({
+        kind: 'ice-orb',
+        mesh: orbGroup,
+        ownerId,
+        x: pkt.x,
+        y: pkt.y,
+        z: pkt.z,
+        vy: 3.5,
+        heading: pkt.heading,
+        speed: Math.max(54, (owner?.speed ?? 28) + 26),
+        life: 6.5,
+        bouncesLeft: 3,
+        bounceCooldown: 0,
+        sampleHintIdx,
+      });
+    } else if (pkt.item === 'shell' || pkt.item === 'red-shell' || pkt.item === 'blue-shell' || pkt.item === 'bob-omb') {
+      const kind: ProjectileKind = pkt.item === 'shell' ? 'green-shell' : pkt.item;
+      const projGroup = this.spawnProjectileMesh(kind);
+      projGroup.position.set(pkt.x, pkt.y, pkt.z);
+      this.scene.add(projGroup);
+      let targetId: number | undefined;
+      if (kind === 'blue-shell') {
+        const sorted = this.mode === 'battle'
+          ? sortKartsForBattle(this.karts, this.battleVariant)
+          : sortKartsByRank(this.karts);
+        targetId = (sorted.find((k) => k.id !== ownerId) ?? sorted[0])?.id;
+      } else if (kind === 'red-shell') {
+        let bestDist = Infinity;
+        for (const other of this.karts) {
+          if (other.id === ownerId) continue;
+          const d = Math.hypot(other.x - pkt.x, other.z - pkt.z);
+          if (d < bestDist) {
+            bestDist = d;
+            targetId = other.id;
+          }
+        }
+      }
+      this.greenShells.push({
+        kind,
+        mesh: projGroup,
+        ownerId,
+        x: pkt.x,
+        y: pkt.y,
+        z: pkt.z,
+        vy: kind === 'bob-omb' ? 7.2 : 0,
+        heading: pkt.heading,
+        speed: kind === 'bob-omb' ? Math.max(24, (owner?.speed ?? 20) * 0.72 + 12) : Math.max(60, (owner?.speed ?? 28) + 32),
+        life: kind === 'bob-omb' ? 2.4 : kind === 'blue-shell' ? 12 : 9.0,
+        bouncesLeft: kind === 'green-shell' ? 5 : 2,
+        bounceCooldown: 0,
+        sampleHintIdx,
+        targetId,
+      });
+    } else if (pkt.item === 'banana') {
+      const bGroup = new THREE.Group();
+      for (let p = 0; p < 3; p++) {
+        const ang = (p / 3) * Math.PI * 2;
+        const flap = new THREE.Mesh(this.sharedBananaFlapGeo, this.sharedBananaPeelMat);
+        flap.position.set(Math.cos(ang) * 0.38, 0.32, Math.sin(ang) * 0.38);
+        flap.rotation.z = Math.cos(ang) * 0.85;
+        flap.rotation.x = -Math.sin(ang) * 0.85;
+        bGroup.add(flap);
+      }
+      const core = new THREE.Mesh(this.sharedBananaCoreGeo, this.sharedBananaPeelMat);
+      core.position.y = 0.56;
+      const stem = new THREE.Mesh(this.sharedBananaStemGeo, this.sharedBananaStemMat);
+      stem.position.y = 0.98;
+      bGroup.add(core, stem);
+      bGroup.position.set(pkt.x || (owner ? owner.x - fx * 2.8 : 0), pkt.y, pkt.z || (owner ? owner.z - fz * 2.8 : 0));
+      this.scene.add(bGroup);
+      this.bananaHazards.push({
+        mesh: bGroup,
+        ownerId,
+        x: bGroup.position.x,
+        y: bGroup.position.y,
+        z: bGroup.position.z,
+        life: 45,
+      });
+    }
+  }
+
+  setPaused(paused: boolean): void {
+    if (paused && this.phase === 'racing') {
+      this.phase = 'paused';
+      this.audio.silenceLoops();
+      this.keysHeld.clear();
+    } else if (!paused && this.phase === 'paused') {
+      this.phase = 'racing';
+      this.lastFrameMs = performance.now();
+    }
+  }
+
+  setAudioEnabled(enabled: boolean): void {
+    this.audio.setEnabled(enabled);
+  }
+
+  setCameraMode(mode: CameraMode): void {
+    this.cameraMode = mode;
+  }
+
+  setAutoThrottle(enabled: boolean): void {
+    this.autoThrottle = enabled;
+  }
+
+  setSmartSteering(enabled: boolean): void {
+    this.smartSteering = enabled;
+  }
+
+  triggerRecover(localIdx: number): void {
+    const ki = this.localKartIndices[localIdx];
+    const kart = ki !== undefined ? this.karts[ki] : undefined;
+    if (!kart || this.phase !== 'racing' || this.countdownTimer > 0) return;
+    recoverKartToTrack(kart, this.samples);
+    this.audio.playRecover();
+    this.setEventBanner(kart.playerSlot, 'RETOUR PISTE');
+    this.burstParticles(kart.x, kart.y + 0.6, kart.z, '#38bdf8', 10, 5);
+  }
+
+  setTouchControl(
+    localIdx: number,
+    control: 'left' | 'right' | 'throttle' | 'brake' | 'drift' | 'item',
+    active: boolean
+  ): void {
+    this.audio.unlock();
+    const t = this.touchStates[localIdx];
+    if (!t) return;
+    if (control === 'item' && active && !t.item) t.itemJust = true;
+    if (control === 'drift' && active && !t.drift) t.driftJust = true;
+    t[control] = active;
+  }
+
+  private handleContextLost = (e: Event) => {
+    e.preventDefault();
+    this.callbacks.onContextLost(true);
+  };
+
+  private handleContextRestored = () => {
+    this.callbacks.onContextLost(false);
+  };
+
+  private handleResize(): void {
+    const w = this.container.clientWidth || 1280;
+    const h = this.container.clientHeight || 720;
+    this.renderer.setSize(w, h);
+    if (!this.disposed && this.scene) {
+      this.renderViewports();
+    }
+  }
+
+  private handleKeyDown = (e: KeyboardEvent) => {
+    this.audio.unlock();
+    const k = e.key.toLowerCase();
+    if (['arrowup', 'arrowdown', 'arrowleft', 'arrowright', ' '].includes(k)) {
+      e.preventDefault();
+    }
+    if (!this.keysHeld.has(k)) {
+      this.keyJustPressed.add(k);
+    }
+    this.keysHeld.add(k);
+  };
+
+  private handleKeyUp = (e: KeyboardEvent) => {
+    this.keysHeld.delete(e.key.toLowerCase());
+  };
+
+  private handleWindowBlur = () => {
+    this.keysHeld.clear();
+    this.keyJustPressed.clear();
+    this.touchStates = [makeEmptyTouch(), makeEmptyTouch(), makeEmptyTouch(), makeEmptyTouch()];
+    this.audio.silenceLoops();
+  };
+
+  private readHumanInput(localIdx: number): ControlInput {
+    const multiLocal = this.localSlots.length > 1;
+    const t = this.touchStates[localIdx] ?? makeEmptyTouch();
+
+    let throttle = t.throttle;
+    let brake = t.brake;
+    let left = t.left;
+    let right = t.right;
+    let drift = t.drift;
+    let driftJustPressed = t.driftJust;
+    let itemJustPressed = t.itemJust;
+    let recoverJustPressed = t.recoverJust;
+
+    if (localIdx === 0) {
+      throttle = throttle || this.keysHeld.has('arrowup') || (!multiLocal && this.keysHeld.has('w'));
+      left = left || this.keysHeld.has('arrowleft') || (!multiLocal && (this.keysHeld.has('a') || this.keysHeld.has('q')));
+      right = right || this.keysHeld.has('arrowright') || (!multiLocal && this.keysHeld.has('d'));
+      brake = brake || this.keysHeld.has('arrowdown') || (!multiLocal && this.keysHeld.has('s'));
+      drift = drift || this.keysHeld.has('shift') || this.keysHeld.has(' ');
+      driftJustPressed = driftJustPressed || this.keyJustPressed.has('shift') || this.keyJustPressed.has(' ');
+      itemJustPressed =
+        itemJustPressed ||
+        this.keyJustPressed.has('e') ||
+        this.keyJustPressed.has('enter') ||
+        (!multiLocal && (this.keyJustPressed.has('f') || this.keyJustPressed.has('x')));
+      recoverJustPressed = recoverJustPressed || this.keyJustPressed.has('r');
+    } else if (localIdx === 1) {
+      throttle = throttle || this.keysHeld.has('z') || this.keysHeld.has('w');
+      left = left || this.keysHeld.has('q') || this.keysHeld.has('a');
+      right = right || this.keysHeld.has('d');
+      brake = brake || this.keysHeld.has('s');
+      drift = drift || this.keysHeld.has('x');
+      driftJustPressed = driftJustPressed || this.keyJustPressed.has('x');
+      itemJustPressed = itemJustPressed || this.keyJustPressed.has('f');
+      recoverJustPressed = recoverJustPressed || this.keyJustPressed.has('v');
+    } else if (localIdx === 2) {
+      throttle = throttle || this.keysHeld.has('i');
+      left = left || this.keysHeld.has('j');
+      right = right || this.keysHeld.has('l');
+      brake = brake || this.keysHeld.has('k');
+      drift = drift || this.keysHeld.has('u');
+      driftJustPressed = driftJustPressed || this.keyJustPressed.has('u');
+      itemJustPressed = itemJustPressed || this.keyJustPressed.has('o');
+    }
+
+    t.driftJust = false;
+    t.itemJust = false;
+    t.recoverJust = false;
+
+    // On phones, brake cleanly overrides auto-throttle so directional buttons always work intuitively
+    const autoGo = this.autoThrottle && this.isCoarsePointer && this.phase === 'racing' && !brake;
+    return {
+      throttle: throttle || autoGo,
+      brake,
+      left,
+      right,
+      drift,
+      useItem: itemJustPressed,
+      itemJustPressed,
+      driftJustPressed,
+      recoverJustPressed,
+    };
+  }
+
+  private isTouchDeviceHint(): boolean {
+    if (typeof window === 'undefined') return false;
+    return window.matchMedia?.('(pointer: coarse)').matches ?? false;
+  }
+
+  private spawnShockwave(x: number, y: number, z: number, colorHex: string, maxScale: number): void {
+    const mesh = new THREE.Mesh(
+      new THREE.TorusGeometry(1.0, 0.14, 8, 28),
+      new THREE.MeshBasicMaterial({ color: colorHex, transparent: true, opacity: 0.9 })
+    );
+    mesh.rotation.x = Math.PI / 2;
+    mesh.position.set(x, y + 0.8, z);
+    this.scene.add(mesh);
+    this.shockwaves.push({ mesh, life: 0.55, maxLife: 0.55, maxScale });
+  }
+
+  private spawnProjectileMesh(kind: ProjectileKind): THREE.Group {
+    const grp = new THREE.Group();
+    if (kind === 'bob-omb') {
+      const body = new THREE.Mesh(this.sharedBombGeo, this.sharedBombMat);
+      body.position.y = 0.22;
+      const fuse = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.36, 0.14), this.sharedBombFuseMat);
+      fuse.position.y = 0.96;
+      grp.add(body, fuse);
+    } else if (kind === 'ice-orb') {
+      const orb = new THREE.Mesh(this.sharedIceOrbGeo, this.sharedIceOrbMat);
+      orb.position.y = 0.2;
+      grp.add(orb);
+    } else {
+      const domeMat =
+        kind === 'red-shell'
+          ? this.sharedRedShellMat
+          : kind === 'blue-shell'
+          ? this.sharedBlueShellMat
+          : this.sharedShellDomeMat;
+      const stripeMat =
+        kind === 'red-shell'
+          ? this.sharedRedStripeMat
+          : kind === 'blue-shell'
+          ? this.sharedBlueStripeMat
+          : this.sharedShellStripeMat;
+      const dome = new THREE.Mesh(this.sharedShellDomeGeo, domeMat);
+      dome.position.y = 0.08;
+      const rim = new THREE.Mesh(this.sharedShellRimGeo, this.sharedShellRimMat);
+      rim.rotation.x = Math.PI / 2;
+      rim.position.y = 0.06;
+      const stripe = new THREE.Mesh(this.sharedShellStripeGeo, stripeMat);
+      stripe.position.y = 0.36;
+      grp.add(dome, rim, stripe);
+    }
+    return grp;
+  }
+
+  private useKartItem(kart: KartPhysicsState): void {
+    const item: ItemType | null = kart.item;
+    if (!item || kart.itemRouletteTimer > 0) return;
+
+    // Multi-charge items: mega-turbo & ice-flower
+    if (item === 'mega-turbo') {
+      if (kart.megaTurboCharges <= 0) kart.megaTurboCharges = 3;
+      kart.megaTurboCharges -= 1;
+      kart.boostTimer = Math.max(kart.boostTimer, 1.55);
+      kart.boostStrength = Math.max(kart.boostStrength, 18.0);
+      if (kart.megaTurboCharges <= 0) advanceKartItemQueue(kart);
+      if (kart.isHuman) {
+        this.audio.playBoost(3);
+        this.setEventBanner(kart.playerSlot, `TRIPLE TURBO (${kart.megaTurboCharges} REST.)`);
+      }
+      this.burstParticles(kart.x, kart.y + 0.6, kart.z, '#fb923c', 12, 6.5);
+      return;
+    }
+
+    if (item === 'ice-flower') {
+      if (kart.iceCharges <= 0) kart.iceCharges = 3;
+      kart.iceCharges -= 1;
+      const fx = -Math.sin(kart.heading);
+      const fz = -Math.cos(kart.heading);
+      const orbGroup = this.spawnProjectileMesh('ice-orb');
+      orbGroup.position.set(kart.x + fx * 2.5, kart.y + 0.85, kart.z + fz * 2.5);
+      this.scene.add(orbGroup);
+      this.greenShells.push({
+        kind: 'ice-orb',
+        mesh: orbGroup,
+        ownerId: kart.id,
+        x: orbGroup.position.x,
+        y: orbGroup.position.y,
+        z: orbGroup.position.z,
+        vy: 3.5,
+        heading: kart.heading,
+        speed: Math.max(54, kart.speed + 26),
+        life: 6.5,
+        bouncesLeft: 3,
+        bounceCooldown: 0,
+        sampleHintIdx: Math.floor(kart.trackT * this.samples.length),
+      });
+      if (kart.iceCharges <= 0) advanceKartItemQueue(kart);
+      if (kart.isHuman) {
+        this.emitItemEvent(kart, 'ice-flower', orbGroup.position.x, orbGroup.position.y, orbGroup.position.z, kart.heading);
+        this.audio.playIce();
+        this.setEventBanner(kart.playerSlot, 'BOULE DE GLACE !');
+      }
+      return;
+    }
+
+    // Consume current item & auto-promote secondary reserve slot
+    advanceKartItemQueue(kart);
+    const fx = -Math.sin(kart.heading);
+    const fz = -Math.cos(kart.heading);
+
+    if (item === 'mushroom') {
+      kart.boostTimer = Math.max(kart.boostTimer, 2.15);
+      kart.boostStrength = Math.max(kart.boostStrength, 18.8);
+      if (kart.isHuman) {
+        this.audio.playMushroom();
+        this.setEventBanner(kart.playerSlot, 'CHAMPIGNON !');
+      }
+      this.burstParticles(kart.x, kart.y + 0.6, kart.z, '#ef4444', 10, 6.5);
+      this.burstParticles(kart.x, kart.y + 0.6, kart.z, '#fef08a', 8, 5.5);
+    } else if (item === 'star') {
+      kart.starTimer = 7.2;
+      kart.invulnTimer = Math.max(kart.invulnTimer, 7.2);
+      kart.freezeTimer = 0;
+      kart.shrinkTimer = 0;
+      kart.slowMalusTimer = 0;
+      kart.activeMalusLabel = null;
+      if (kart.isHuman) {
+        this.audio.playStar();
+        this.setEventBanner(kart.playerSlot, 'SUPER ÉTOILE !');
+      }
+      this.spawnShockwave(kart.x, kart.y, kart.z, '#facc15', 12);
+    } else if (item === 'bullet-bill') {
+      kart.bulletTimer = this.mode === 'battle' ? 2.6 : 4.8;
+      kart.invulnTimer = Math.max(kart.invulnTimer, kart.bulletTimer + 0.5);
+      kart.freezeTimer = 0;
+      kart.shrinkTimer = 0;
+      kart.slowMalusTimer = 0;
+      kart.activeMalusLabel = null;
+      if (kart.isHuman) {
+        this.audio.playBulletBill();
+        this.setEventBanner(kart.playerSlot, 'BILL BALLE !');
+      }
+      this.burstParticles(kart.x, kart.y + 0.8, kart.z, '#f97316', 18, 7.5);
+    } else if (item === 'feather') {
+      kart.vy = Math.max(kart.vy, 14.5);
+      kart.grounded = false;
+      kart.trickAnimTimer = 0.6;
+      kart.boostTimer = Math.max(kart.boostTimer, 1.35);
+      kart.boostStrength = Math.max(kart.boostStrength, 13.0);
+      if (kart.isHuman) {
+        this.audio.playFeather();
+        this.setEventBanner(kart.playerSlot, 'SAUT PLUME !');
+      }
+      this.burstParticles(kart.x, kart.y + 0.4, kart.z, '#e0f2fe', 12, 5.5);
+    } else if (item === 'kamek') {
+      this.spawnShockwave(kart.x, kart.y, kart.z, '#a855f7', 28);
+      if (kart.isHuman) {
+        this.audio.playKamek();
+        this.setEventBanner(kart.playerSlot, 'MAGIE DE KAMEK !');
+      }
+      const pool: ItemType[] = ['banana', 'mushroom', 'red-shell', 'ice-flower', 'feather', 'bob-omb'];
+      for (const other of this.karts) {
+        if (other.id === kart.id || other.starTimer > 0 || other.bulletTimer > 0) continue;
+        this.burstParticles(other.x, other.y + 1.2, other.z, '#c084fc', 12, 6);
+        other.shrinkTimer = 4.2;
+        other.activeMalusLabel = 'RÉTRÉCI !';
+        if (other.item && !isRearGuardItem(other.item)) {
+          other.item = pool[Math.floor(this.rng() * pool.length)];
+        }
+        other.hitsTakenCount += 1;
+        kart.itemsHitCount += 1;
+        if (other.isHuman) this.setEventBanner(other.playerSlot, 'SORT DE KAMEK !');
+      }
+    } else if (item === 'shield') {
+      kart.shieldTimer = 7.0;
+      if (kart.isHuman) {
+        this.audio.playShield();
+        this.setEventBanner(kart.playerSlot, 'ÉGIDE ACTIF');
+      }
+    } else if (item === 'magnet') {
+      kart.magnetTimer = 7.5;
+      kart.boostTimer = Math.max(kart.boostTimer, 0.85);
+      kart.boostStrength = Math.max(kart.boostStrength, 7.5);
+      if (kart.isHuman) {
+        this.audio.playMagnet();
+        this.setEventBanner(kart.playerSlot, 'AIMANT PIÈCES');
+      }
+      this.spawnShockwave(kart.x, kart.y, kart.z, '#fbbf24', 10);
+    } else if (item === 'emp') {
+      this.spawnShockwave(kart.x, kart.y, kart.z, '#38bdf8', 22);
+      if (kart.isHuman) {
+        this.audio.playEmp();
+        this.setEventBanner(kart.playerSlot, 'ONDE IEM !');
+      }
+      for (const other of this.karts) {
+        if (other.id === kart.id) continue;
+        if (Math.hypot(other.x - kart.x, other.z - kart.z) < 22) {
+          if (other.shieldTimer > 0 || other.starTimer > 0) {
+            if (other.starTimer <= 0) other.shieldTimer = 0;
+          } else if (other.invulnTimer <= 0) {
+            other.slowMalusTimer = 3.2;
+            other.activeMalusLabel = 'IEM !';
+            other.hitsTakenCount += 1;
+            kart.itemsHitCount += 1;
+            if (other.isHuman) {
+              this.audio.playSpinout();
+              this.setEventBanner(other.playerSlot, 'RALENTI IEM !');
+              const vIdx = this.localSlots.indexOf(other.playerSlot);
+              if (vIdx >= 0) this.traumas[vIdx] = Math.max(this.traumas[vIdx], 0.55);
+            }
+          }
+        }
+      }
+    } else if (item === 'curse') {
+      const sorted = sortKartsByRank(this.karts);
+      const leader = sorted.find((k) => k.id !== kart.id) ?? sorted[0];
+      if (leader && leader.id !== kart.id) {
+        this.burstParticles(leader.x, leader.y + 1.4, leader.z, '#a855f7', 18, 7);
+        if (leader.shieldTimer > 0) {
+          leader.shieldTimer = 0;
+        } else if (leader.invulnTimer <= 0 && leader.starTimer <= 0) {
+          leader.slowMalusTimer = 3.8;
+          leader.smokeMalusTimer = 3.8;
+          leader.activeMalusLabel = 'MALÉDICTION';
+          leader.hitsTakenCount += 1;
+          kart.itemsHitCount += 1;
+          if (leader.isHuman) {
+            this.audio.playCurse();
+            this.setEventBanner(leader.playerSlot, 'MALÉDICTION !');
+          }
+        }
+      }
+      if (kart.isHuman) {
+        this.audio.playCurse();
+        this.setEventBanner(kart.playerSlot, 'MALÉDICTION LANCÉE !');
+      }
+    } else if (item === 'shell' || item === 'red-shell' || item === 'blue-shell' || item === 'bob-omb') {
+      const kind: ProjectileKind =
+        item === 'shell' ? 'green-shell' : item;
+      const projGroup = this.spawnProjectileMesh(kind);
+      projGroup.position.set(kart.x + fx * 2.6, kart.y + 0.55, kart.z + fz * 2.6);
+      this.scene.add(projGroup);
+      let targetId: number | undefined;
+      if (kind === 'blue-shell') {
+        const sorted = this.mode === 'battle'
+          ? sortKartsForBattle(this.karts, this.battleVariant)
+          : sortKartsByRank(this.karts);
+        targetId = (sorted.find((k) => k.id !== kart.id) ?? sorted[0])?.id;
+      } else if (kind === 'red-shell') {
+        let bestDist = Infinity;
+        for (const other of this.karts) {
+          if (other.id === kart.id) continue;
+          const d = Math.hypot(other.x - kart.x, other.z - kart.z);
+          if (d < bestDist) {
+            bestDist = d;
+            targetId = other.id;
+          }
+        }
+      }
+      this.greenShells.push({
+        kind,
+        mesh: projGroup,
+        ownerId: kart.id,
+        x: projGroup.position.x,
+        y: projGroup.position.y,
+        z: projGroup.position.z,
+        vy: kind === 'bob-omb' ? 7.2 : 0,
+        heading: kart.heading,
+        speed: kind === 'bob-omb' ? Math.max(24, kart.speed * 0.72 + 12) : Math.max(60, kart.speed + 32),
+        life: kind === 'bob-omb' ? 2.4 : kind === 'blue-shell' ? 12 : 9.0,
+        bouncesLeft: kind === 'green-shell' ? 5 : 2,
+        bounceCooldown: 0,
+        sampleHintIdx: Math.floor(kart.trackT * this.samples.length),
+        targetId,
+      });
+      if (kart.isHuman) {
+        this.emitItemEvent(kart, item, projGroup.position.x, projGroup.position.y, projGroup.position.z, kart.heading);
+        if (kind === 'red-shell') {
+          this.audio.playRedShell();
+          this.setEventBanner(kart.playerSlot, 'CARAPACE ROUGE !');
+        } else if (kind === 'blue-shell') {
+          this.audio.playBlueShell();
+          this.setEventBanner(kart.playerSlot, 'CARAPACE BLEUE !');
+        } else if (kind === 'bob-omb') {
+          this.audio.playBananaDrop();
+          this.setEventBanner(kart.playerSlot, 'BOB-OMB !');
+        } else {
+          this.audio.playShellLaunch();
+          this.setEventBanner(kart.playerSlot, 'CARAPACE VERTE !');
+        }
+      }
+    } else if (item === 'banana') {
+      const bGroup = new THREE.Group();
+      for (let p = 0; p < 3; p++) {
+        const ang = (p / 3) * Math.PI * 2;
+        const flap = new THREE.Mesh(this.sharedBananaFlapGeo, this.sharedBananaPeelMat);
+        flap.position.set(Math.cos(ang) * 0.38, 0.32, Math.sin(ang) * 0.38);
+        flap.rotation.z = Math.cos(ang) * 0.85;
+        flap.rotation.x = -Math.sin(ang) * 0.85;
+        bGroup.add(flap);
+      }
+      const core = new THREE.Mesh(this.sharedBananaCoreGeo, this.sharedBananaPeelMat);
+      core.position.y = 0.56;
+      const stem = new THREE.Mesh(this.sharedBananaStemGeo, this.sharedBananaStemMat);
+      stem.position.y = 0.98;
+      bGroup.add(core, stem);
+      bGroup.position.set(kart.x - fx * 2.8, kart.y + 0.08, kart.z - fz * 2.8);
+      this.scene.add(bGroup);
+      this.bananaHazards.push({
+        mesh: bGroup,
+        ownerId: kart.id,
+        x: bGroup.position.x,
+        y: bGroup.position.y,
+        z: bGroup.position.z,
+        life: 45,
+      });
+      if (kart.isHuman) {
+        this.emitItemEvent(kart, 'banana', bGroup.position.x, bGroup.position.y, bGroup.position.z, kart.heading);
+        this.audio.playBananaDrop();
+        this.setEventBanner(kart.playerSlot, 'BANANE LÂCHÉE !');
+      }
+    }
+  }
+
+  private burstParticles(x: number, y: number, z: number, colorHex: string, count: number, spread: number): void {
+    for (let i = 0; i < count; i++) {
+      const a = Math.random() * Math.PI * 2;
+      const sp = spread * (0.4 + Math.random() * 0.7);
+      this.spawnParticle(
+        x,
+        y,
+        z,
+        Math.cos(a) * sp,
+        2.5 + Math.random() * 5.0,
+        Math.sin(a) * sp,
+        colorHex,
+        0.35 + Math.random() * 0.3,
+        0.22 + Math.random() * 0.14
+      );
+    }
+  }
+
+  private setLapBanner(slot: number, text: string): void {
+    this.lapBanners[slot] = { text, ttl: 2.0 };
+  }
+
+  private setEventBanner(slot: number, text: string): void {
+    this.eventBanners[slot] = { text, ttl: 1.35 };
+  }
+
+  private scheduleNextTick(): void {
+    if (this.disposed) return;
+    if (this.isSoftwareGl) {
+      const gl = this.renderer.getContext() as WebGL2RenderingContext;
+      if (!gl || typeof gl.fenceSync !== 'function') {
+        this.frameId = window.setTimeout(this.tick, 80);
+        return;
+      }
+      const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+      gl.flush();
+      const poll = () => {
+        if (this.disposed) return;
+        const state = sync && gl.getSyncParameter(sync, gl.SYNC_STATUS);
+        if (state === gl.UNSIGNALED) {
+          this.frameId = window.setTimeout(poll, 5);
+        } else {
+          if (sync) gl.deleteSync(sync);
+          this.frameId = window.setTimeout(this.tick, 80);
+        }
+      };
+      this.frameId = window.setTimeout(poll, 5);
+    } else {
+      this.frameId = requestAnimationFrame(this.tick);
+    }
+  }
+
+  private tick = (): void => {
+    if (this.disposed) return;
+    const now = performance.now();
+    const rawDt = (now - this.lastFrameMs) / 1000;
+    this.lastFrameMs = now;
+    const clampedDt = Math.min(0.05, Math.max(0.004, rawDt));
+
+    if (this.sceneAssets.boostPadTex) {
+      this.sceneAssets.boostPadTex.offset.y -= clampedDt * 1.8;
+    }
+    if (this.sceneAssets.animatedWater) {
+      this.sceneAssets.animatedWater.position.y = -0.32 + Math.sin(now * 0.0022) * 0.16;
+    }
+    if (this.sceneAssets.cloudGroup) {
+      this.sceneAssets.cloudGroup.rotation.y += clampedDt * 0.008;
+    }
+
+    if (this.phase === 'title') {
+      this.stepAttractMode(clampedDt, now);
+    } else if (this.phase === 'racing') {
+      // Fixed-timestep physics accumulator for rock-solid, silky-smooth mobile feel
+      const FIXED_DT = 1 / 60;
+      this.accumulator = Math.min(this.accumulator + clampedDt, FIXED_DT * 3);
+      while (this.accumulator >= FIXED_DT) {
+        this.stepRacing(FIXED_DT, now);
+        this.accumulator -= FIXED_DT;
+        this.keyJustPressed.clear();
+      }
+    } else if (this.phase === 'finished') {
+      this.attractAngle += clampedDt * 0.3;
+      this.updateParticles(clampedDt);
+      this.updateShockwaves(clampedDt);
+      this.updateVisualRigs(clampedDt, now);
+      const primary = this.karts[this.localKartIndices[0]] ?? this.karts[0];
+      this.updateCamera(primary, this.camPos[0], this.camLook[0], this.cams[0], this.traumas[0], clampedDt, true);
+    }
+
+    this.renderViewports();
+    this.keyJustPressed.clear();
+    this.scheduleNextTick();
+  };
+
+  private stepAttractMode(dt: number, now: number): void {
+    this.attractAngle += dt * 0.24;
+    for (let i = 0; i < this.karts.length; i++) {
+      const k = this.karts[i];
+      const nextT = (k.trackT + dt * (0.02 + (i % 3) * 0.0022)) % 1;
+      const s = sampleTrackAtT(this.samples, nextT);
+      const lat = (i % 2 === 0 ? -2.6 : 2.6) + Math.sin(now * 0.001 + i) * 0.8;
+      k.trackT = nextT;
+      k.x = s.x + s.rx * lat;
+      k.y = s.y;
+      k.z = s.z + s.rz * lat;
+      k.heading = computeTrackHeading(s);
+      k.speed = 28;
+      k.wheelSpin += dt * 42;
+      k.boostTimer = i === 0 && Math.sin(now * 0.002) > 0.65 ? 0.5 : 0;
+    }
+    this.animatePickups(dt, now);
+    this.updateVisualRigs(dt, now);
+
+    const pack = this.karts[2] ?? this.karts[0];
+    const fx = -Math.sin(pack.heading);
+    const fz = -Math.cos(pack.heading);
+    const rx = -fz;
+    const rz = fx;
+    const sway = Math.sin(this.attractAngle * 0.9) * 1.8;
+    _tmpCamPos.set(
+      pack.x - fx * 13.5 - rx * (3.6 + sway),
+      pack.y + 5.4 + Math.sin(this.attractAngle * 0.6) * 0.8,
+      pack.z - fz * 13.5 - rz * (3.6 + sway)
+    );
+    _tmpLook.set(pack.x + fx * 12 - rx * 2.8, pack.y + 1.35, pack.z + fz * 12 - rz * 2.8);
+    this.camPos[0].lerp(_tmpCamPos, 1 - Math.exp(-3.5 * dt));
+    this.camLook[0].lerp(_tmpLook, 1 - Math.exp(-5.0 * dt));
+    this.cams[0].position.copy(this.camPos[0]);
+    this.cams[0].lookAt(this.camLook[0]);
+  }
+
+  private stepRacing(dt: number, now: number): void {
+    this.animatePickups(dt, now);
+    this.updateShockwaves(dt);
+    for (let i = 0; i < this.traumas.length; i++) {
+      this.traumas[i] = Math.max(0, this.traumas[i] - dt * 2.2);
+    }
+    for (let i = 0; i < this.lapBanners.length; i++) {
+      if (this.lapBanners[i]) {
+        this.lapBanners[i]!.ttl -= dt;
+        if (this.lapBanners[i]!.ttl <= 0) this.lapBanners[i] = null;
+      }
+      if (this.eventBanners[i]) {
+        this.eventBanners[i]!.ttl -= dt;
+        if (this.eventBanners[i]!.ttl <= 0) this.eventBanners[i] = null;
+      }
+    }
+
+    const isBattle = this.mode === 'battle' && this.battleExtras !== null;
+
+    // Countdown sequence 3 -> 2 -> 1 -> GO! with Mario Kart start-boost timing
+    if (this.countdownTimer > 0) {
+      this.countdownTimer = Math.max(0, this.countdownTimer - dt);
+      // Track when each human player first presses throttle during countdown
+      this.localKartIndices.forEach((ki, vIdx) => {
+        const inp = this.readHumanInput(vIdx);
+        if (inp.throttle && this.throttlePressCountdown[vIdx] === null) {
+          this.throttlePressCountdown[vIdx] = this.countdownTimer;
+        } else if (!inp.throttle && this.countdownTimer > 0.25) {
+          this.throttlePressCountdown[vIdx] = null;
+        }
+        const k = this.karts[ki];
+        if (k && inp.throttle && Math.random() < 0.35) {
+          const fx = -Math.sin(k.heading);
+          const fz = -Math.cos(k.heading);
+          this.spawnParticle(k.x - fx * 1.4, k.y + 0.4, k.z - fz * 1.4, (Math.random() - 0.5) * 2, 1.5, (Math.random() - 0.5) * 2, this.countdownTimer <= 2.1 ? '#ffd60a' : '#94a3b8', 0.22, 0.2);
+        }
+      });
+
+      const countInt = Math.ceil(this.countdownTimer);
+      if (countInt !== this.lastCountdownInt && countInt <= 3) {
+        this.lastCountdownInt = countInt;
+        this.updateStartLights(countInt);
+        if (countInt > 0) {
+          this.audio.playCountdown(false);
+        } else {
+          this.audio.playCountdown(true);
+          this.localKartIndices.forEach((ki, vIdx) => {
+            const k = this.karts[ki];
+            if (!k) return;
+            const inp = this.readHumanInput(vIdx);
+            const res = evaluateStartBoost(this.throttlePressCountdown[vIdx], inp.throttle);
+            if (res === 'turbo') {
+              k.boostTimer = 1.65;
+              k.boostStrength = 16.5;
+              this.setEventBanner(k.playerSlot, 'DÉPART TURBO !');
+              this.burstParticles(k.x, k.y + 0.5, k.z, '#ffd60a', 16, 6.5);
+              this.audio.playBoost(2);
+            } else if (res === 'mini') {
+              k.boostTimer = 0.9;
+              k.boostStrength = 10.5;
+              this.setEventBanner(k.playerSlot, 'BON DÉPART !');
+              this.burstParticles(k.x, k.y + 0.5, k.z, '#38bdf8', 10, 5);
+            } else if (res === 'stall') {
+              k.stallTimer = 1.1;
+              this.setEventBanner(k.playerSlot, 'CALAGE !');
+              this.audio.playStall();
+              this.burstParticles(k.x, k.y + 0.6, k.z, '#475569', 14, 4.5);
+            }
+          });
+        }
+      }
+      this.updateVisualRigs(dt, now);
+      this.localKartIndices.forEach((ki, vIdx) => {
+        if (this.karts[ki]) {
+          this.updateCamera(this.karts[ki], this.camPos[vIdx], this.camLook[vIdx], this.cams[vIdx], this.traumas[vIdx], dt, false, vIdx);
+        }
+      });
+      this.hudTimer += dt;
+      if (this.hudTimer >= 0.08) {
+        this.hudTimer = 0;
+        this.pushHudSnapshot();
+      }
+      return;
+    }
+
+    if (this.hitstopTimer > 0) {
+      this.hitstopTimer -= dt;
+      this.updateParticles(dt);
+      const primaryIdx = this.localKartIndices[0];
+      this.updateCamera(this.karts[primaryIdx], this.camPos[0], this.camLook[0], this.cams[0], this.traumas[0], dt, false, 0);
+      return;
+    }
+
+    this.raceTime += dt;
+    if (isBattle) {
+      this.battleTimeLeft = Math.max(0, this.battleTimeLeft - dt);
+      if (this.shinePickupCooldown > 0) this.shinePickupCooldown = Math.max(0, this.shinePickupCooldown - dt);
+    }
+    const primaryKart = this.karts[this.localKartIndices[0]] ?? this.karts[0];
+
+    const syncConnected = Boolean(this.syncClient && this.syncClient.getSnapshot().connected);
+
+    for (let i = 0; i < this.karts.length; i++) {
+      const k = this.karts[i];
+      const remoteEntry = !k.isHuman ? this.remoteStates.get(k.playerSlot) : undefined;
+      if (remoteEntry && now - remoteEntry.receivedAt < 1800) {
+        const rp = remoteEntry.pkt;
+        const blend = Math.min(1, dt * 14);
+        k.x += (rp.x - k.x) * blend;
+        k.y += (rp.y - k.y) * blend;
+        k.z += (rp.z - k.z) * blend;
+        k.heading += normalizeAngleDiff(rp.heading - k.heading) * blend;
+        k.speed = rp.speed;
+        k.drifting = rp.drifting;
+        k.driftTier = rp.driftTier;
+        k.boostTimer = rp.boosting ? Math.max(k.boostTimer, 0.15) : Math.max(0, k.boostTimer - dt);
+        k.lap = rp.lap;
+        k.coins = rp.coins;
+        k.battleBalloons = rp.battleBalloons;
+        k.item = rp.item;
+        k.wheelSpin += k.speed * dt * 0.45;
+        if (!isBattle && this.samples.length > 0) {
+          const near = findNearestTrackSample(this.samples, k.x, k.z, Math.floor(k.trackT * this.samples.length));
+          k.trackT = near.sample.t;
+          k.progress = Math.max(0, (k.lap - 1) + k.trackT);
+        }
+        continue;
+      }
+
+      const vIdx = this.localSlots.indexOf(k.playerSlot);
+      let inp: ControlInput;
+      if (k.isHuman) {
+        inp = this.readHumanInput(vIdx >= 0 ? vIdx : 0);
+      } else if (isBattle) {
+        // Smart Battle Arena AI: pursue Shine/boxes/coins/opponents, bounce away from perimeter
+        let tx = 0;
+        let tz = 0;
+        if (this.battleVariant === 'shine' && this.shineHolderId !== k.id) {
+          tx = this.shinePos.x;
+          tz = this.shinePos.z;
+        } else if (!k.item) {
+          const box = this.sceneAssets.itemBoxes.find((b) => b.respawnTimer <= 0);
+          if (box) {
+            tx = box.sample.x;
+            tz = box.sample.z;
+          }
+        } else {
+          const target = this.karts.find((o) => o.id !== k.id && (this.battleVariant !== 'balloon' || o.battleBalloons > 0));
+          if (target) {
+            tx = target.x;
+            tz = target.z;
+          }
+        }
+        const desiredHeading = Math.atan2(-(tx - k.x), -(tz - k.z));
+        const angDiff = normalizeAngleDiff(desiredHeading - k.heading);
+        inp = {
+          throttle: true,
+          brake: false,
+          left: angDiff > 0.14,
+          right: angDiff < -0.14,
+          drift: Math.abs(angDiff) > 0.75,
+          useItem: Boolean(k.item) && Math.abs(angDiff) < 0.35 && Math.random() < 0.04,
+          itemJustPressed: Boolean(k.item) && Math.abs(angDiff) < 0.35 && Math.random() < 0.04,
+          driftJustPressed: false,
+          recoverJustPressed: false,
+        };
+      } else {
+        inp = buildAiControlInput(
+          k,
+          this.samples,
+          this.engineClass,
+          k.progress - primaryKart.progress,
+          dt
+        );
+      }
+
+      if (inp.itemJustPressed) {
+        this.useKartItem(k);
+      }
+
+      const fx = -Math.sin(k.heading);
+      const fz = -Math.cos(k.heading);
+      const rx = Math.cos(k.heading);
+      const rz = -Math.sin(k.heading);
+
+      // Slipstream check during races
+      if (!isBattle) {
+        k.slipstreamCharge = Math.max(0, k.slipstreamCharge - dt * 0.6);
+        for (let j = 0; j < this.karts.length; j++) {
+          if (i === j) continue;
+          const other = this.karts[j];
+          const dx = other.x - k.x;
+          const dz = other.z - k.z;
+          const dist = Math.hypot(dx, dz);
+          if (dist > 3.5 && dist < 14.5) {
+            const dot = (dx * fx + dz * fz) / dist;
+            if (dot > 0.92 && k.speed > 20) {
+              k.slipstreamCharge = Math.min(1.0, k.slipstreamCharge + dt * 1.4);
+            }
+          }
+        }
+      }
+
+      const ev = isBattle
+        ? stepKartBattlePhysics(k, inp, this.engineClass, dt)
+        : stepKartPhysics(
+            k,
+            inp,
+            this.samples,
+            this.circuit,
+            this.engineClass,
+            this.totalLaps,
+            this.raceTime,
+            dt,
+            Math.floor(k.trackT * this.samples.length),
+            this.smartSteering
+          );
+
+      // Battle arena pillar & boost pad interactions
+      if (isBattle && this.battleExtras) {
+        for (const p of this.battleExtras.pillars) {
+          const dx = k.x - p.x;
+          const dz = k.z - p.z;
+          const d = Math.hypot(dx, dz);
+          const minD = p.radius + 1.5;
+          if (d < minD && d > 0.001) {
+            k.x = p.x + (dx / d) * minD;
+            k.z = p.z + (dz / d) * minD;
+            k.speed *= 0.65;
+          }
+        }
+        for (const pad of this.battleExtras.boostPads) {
+          if (Math.hypot(k.x - pad.x, k.z - pad.z) < 3.4) {
+            k.boostTimer = Math.max(k.boostTimer, 0.95);
+            k.boostStrength = Math.max(k.boostStrength, 15.5);
+          }
+        }
+        // Shine Sprite logic
+        if (this.battleVariant === 'shine') {
+          if (this.shineHolderId === k.id) {
+            k.shineHoldSec += dt;
+            this.shinePos.x = k.x;
+            this.shinePos.z = k.z;
+          } else if (
+            this.shineHolderId === null &&
+            this.shinePickupCooldown <= 0 &&
+            Math.hypot(k.x - this.shinePos.x, k.z - this.shinePos.z) < 2.8
+          ) {
+            this.shineHolderId = k.id;
+            if (k.isHuman) {
+              this.audio.playStar();
+              this.setEventBanner(k.playerSlot, 'SOLEIL CAPTURÉ !');
+            }
+          }
+        }
+      }
+
+      if (ev.wallHit > 0 && k.isHuman) {
+        this.audio.playWallBounce(ev.wallHit);
+        if (vIdx >= 0) this.traumas[vIdx] = Math.max(this.traumas[vIdx], 0.3 * ev.wallHit);
+        this.burstParticles(k.x, k.y + 0.5, k.z, '#e2e8f0', 6, 4.5);
+      }
+      if (ev.fellOffTrack && k.isHuman) {
+        this.audio.playFall();
+        this.setEventBanner(k.playerSlot, 'CHUTE !');
+      }
+      if (ev.recovered && k.isHuman) {
+        this.audio.playRecover();
+        this.setEventBanner(k.playerSlot, 'RETOUR PISTE');
+        this.burstParticles(k.x, k.y + 0.6, k.z, '#38bdf8', 10, 5);
+      }
+
+      // Bright Mario Kart twin rear-tire drift sparks (Blue -> Orange -> Magenta Ultra!)
+      if (k.drifting && k.grounded && Math.random() < 0.88) {
+        const sparkColor = k.driftTier === 3 ? '#e879f9' : k.driftTier === 2 ? '#ff8800' : '#00e5ff';
+        const sparkSize = k.driftTier === 3 ? 0.34 : k.driftTier === 2 ? 0.28 : 0.22;
+        [-0.95, 0.95].forEach((sideOffset) => {
+          this.spawnParticle(
+            k.x - fx * 1.1 + rx * sideOffset,
+            k.y + 0.24,
+            k.z - fz * 1.1 + rz * sideOffset,
+            -fx * (5 + Math.random() * 4) + (Math.random() - 0.5) * 4,
+            2.0 + Math.random() * 2.8,
+            -fz * (5 + Math.random() * 4) + (Math.random() - 0.5) * 4,
+            sparkColor,
+            0.28,
+            sparkSize
+          );
+        });
+      } else if ((!k.onRoad || k.onMud) && !isBattle && k.grounded && k.speed > 8 && Math.random() < 0.45) {
+        this.spawnParticle(
+          k.x - fx * 1.1,
+          k.y + 0.22,
+          k.z - fz * 1.1,
+          (Math.random() - 0.5) * 2,
+          1.2 + Math.random() * 1.5,
+          (Math.random() - 0.5) * 2,
+          k.onMud ? '#713f12' : this.circuit.groundAccent,
+          0.4,
+          0.32
+        );
+      }
+
+      if (ev.boosted && k.isHuman) {
+        this.audio.playBoost(ev.boostTier);
+        if (ev.boostTier === 3) {
+          this.setEventBanner(k.playerSlot, 'ULTRA-TURBO !');
+        } else if (ev.trick) {
+          this.audio.playTrick();
+          this.setEventBanner(k.playerSlot, 'FIGURE !');
+        }
+        if (vIdx >= 0) this.traumas[vIdx] = Math.max(this.traumas[vIdx], 0.26);
+        this.burstParticles(k.x - fx * 1.4, k.y + 0.5, k.z - fz * 1.4, '#ffd60a', 10, 5.5);
+      }
+
+      if (ev.landed) {
+        this.burstParticles(k.x, k.y + 0.15, k.z, '#e2e8f0', 6, 4);
+      }
+
+      if (ev.lapCompleted && k.isHuman && !ev.finished) {
+        this.audio.playLap();
+        this.setLapBanner(k.playerSlot, k.lap === this.totalLaps ? 'DERNIER TOUR !' : `TOUR ${k.lap}/${this.totalLaps}`);
+      }
+
+      // Item boxes with double-slot grant (primary + secondary reserve!)
+      for (const box of this.sceneAssets.itemBoxes) {
+        if (box.respawnTimer > 0) continue;
+        if (Math.hypot(k.x - box.sample.x, k.z - box.sample.z) < 2.8 && Math.abs(k.y - box.sample.y) < 3.2) {
+          box.respawnTimer = 4.2;
+          box.mesh.visible = false;
+          if (this.mode !== 'time-trial') {
+            const rolled = rollWeightedItem(
+              k.rank,
+              this.rng(),
+              isBattle ? this.battleVariant : undefined
+            );
+            const granted = grantItemToKart(k, rolled);
+            if (granted && k.isHuman) this.audio.playItemPickup();
+            this.burstParticles(box.sample.x, box.sample.y + 1.4, box.sample.z, '#00f5ff', 12, 5.5);
+          }
+        }
+      }
+
+      // Coins (20-coin speed bonus cap on track, uncapped in Chasse aux pièces!)
+      const coinRadius = k.magnetTimer > 0 ? 11.5 : 2.35;
+      for (const coin of this.sceneAssets.coinMeshes) {
+        if (coin.respawnTimer > 0) continue;
+        const d = Math.hypot(k.x - coin.sample.x, k.z - coin.sample.z);
+        if (d < coinRadius && Math.abs(k.y - coin.sample.y) < 3.2) {
+          coin.respawnTimer = isBattle ? 6.0 : 10.0;
+          coin.mesh.visible = false;
+          k.coins = isBattle && this.battleVariant === 'coins' ? k.coins + 1 : Math.min(MAX_RACE_COINS, k.coins + 1);
+          if (k.isHuman) this.audio.playCoin();
+          this.burstParticles(coin.sample.x, coin.sample.y + 0.9, coin.sample.z, '#ffe600', 8, 4.0);
+        }
+      }
+    }
+
+    // Mass-weighted elastic kart collisions (with Shine steal & Star/Bullet knocks)
+    const hits = resolveKartCollisions(this.karts);
+    if (hits.length > 0) {
+      for (const h of hits) {
+        const ka = this.karts[h.a];
+        const kb = this.karts[h.b];
+        this.burstParticles((ka.x + kb.x) * 0.5, ka.y + 0.8, (ka.z + kb.z) * 0.5, '#ffe600', 7, 5);
+        if (isBattle && this.battleVariant === 'shine') {
+          if (this.shineHolderId === ka.id && this.shinePickupCooldown <= 0) {
+            this.shineHolderId = kb.id;
+            this.shinePickupCooldown = 1.4;
+          } else if (this.shineHolderId === kb.id && this.shinePickupCooldown <= 0) {
+            this.shineHolderId = ka.id;
+            this.shinePickupCooldown = 1.4;
+          }
+        }
+        if (isBattle && this.battleVariant === 'coins') {
+          if (ka.starTimer > 0 && kb.coins > 0) {
+            kb.coins -= 1;
+            ka.coins += 1;
+          } else if (kb.starTimer > 0 && ka.coins > 0) {
+            ka.coins -= 1;
+            kb.coins += 1;
+          }
+        }
+        if (ka.isHuman || kb.isHuman) {
+          this.audio.playImpact(h.strength);
+          if (h.strength > 0.65) this.hitstopTimer = 0.032;
+          const va = this.localSlots.indexOf(ka.playerSlot);
+          const vb = this.localSlots.indexOf(kb.playerSlot);
+          if (va >= 0) this.traumas[va] = Math.max(this.traumas[va], 0.36 * h.strength);
+          if (vb >= 0) this.traumas[vb] = Math.max(this.traumas[vb], 0.36 * h.strength);
+        }
+      }
+    }
+
+    if (syncConnected && this.syncClient) {
+      for (const ki of this.localKartIndices) {
+        const lk = this.karts[ki];
+        if (!lk) continue;
+        this.syncClient.send({
+          type: 'kart:state',
+          roomCode: this.syncClient.getRoomCode(),
+          senderId: this.syncClient.getLocalPeerId(),
+          seq: this.syncClient.nextSeq(),
+          playerSlot: lk.playerSlot,
+          x: Number(lk.x.toFixed(2)),
+          y: Number(lk.y.toFixed(2)),
+          z: Number(lk.z.toFixed(2)),
+          heading: Number(lk.heading.toFixed(3)),
+          speed: Number(lk.speed.toFixed(2)),
+          drifting: lk.drifting,
+          driftTier: lk.driftTier,
+          boosting: lk.boostTimer > 0,
+          lap: lk.lap,
+          coins: lk.coins,
+          battleBalloons: lk.battleBalloons,
+          item: lk.item,
+        });
+      }
+    }
+
+    this.stepHazards(dt, isBattle);
+    this.updateParticles(dt);
+    if (isBattle) {
+      sortKartsForBattle(this.karts, this.battleVariant);
+      if (this.battleExtras) {
+        this.battleExtras.shineMesh.visible = this.battleVariant === 'shine';
+        if (this.battleVariant === 'shine') {
+          const holder = this.karts.find((k) => k.id === this.shineHolderId);
+          const sx = holder ? holder.x : this.shinePos.x;
+          const sy = holder ? holder.y + 3.4 : 2.4 + Math.sin(now * 0.005) * 0.35;
+          const sz = holder ? holder.z : this.shinePos.z;
+          this.battleExtras.shineMesh.position.set(sx, sy, sz);
+          this.battleExtras.shineMesh.rotation.y += dt * 2.4;
+        }
+      }
+    } else {
+      sortKartsByRank(this.karts);
+    }
+
+    // Ghost recording & playback in Time Trial
+    if (this.mode === 'time-trial') {
+      this.ghostSampleTimer += dt;
+      if (this.ghostSampleTimer >= 0.14) {
+        this.ghostSampleTimer = 0;
+        this.ghostRecording.push({
+          t: Number(this.raceTime.toFixed(2)),
+          x: Number(primaryKart.x.toFixed(2)),
+          y: Number(primaryKart.y.toFixed(2)),
+          z: Number(primaryKart.z.toFixed(2)),
+          heading: Number(primaryKart.heading.toFixed(3)),
+        });
+      }
+      if (this.ghostRig && this.ghostPlayback.length > 1) {
+        let g = this.ghostPlayback[this.ghostPlayback.length - 1];
+        for (let i = 0; i < this.ghostPlayback.length; i++) {
+          if (this.ghostPlayback[i].t >= this.raceTime) {
+            g = this.ghostPlayback[i];
+            break;
+          }
+        }
+        this.ghostRig.root.position.set(g.x, g.y, g.z);
+        this.ghostRig.root.rotation.y = g.heading;
+      }
+    }
+
+    this.updateVisualRigs(dt, now);
+    this.audio.updateEngine(
+      primaryKart.speed / 36,
+      primaryKart.drifting,
+      primaryKart.driftTier,
+      primaryKart.boostTimer > 0 || primaryKart.starTimer > 0 || primaryKart.bulletTimer > 0
+    );
+
+    // Update all local cameras
+    this.localKartIndices.forEach((ki, vIdx) => {
+      if (this.karts[ki]) {
+        this.updateCamera(this.karts[ki], this.camPos[vIdx], this.camLook[vIdx], this.cams[vIdx], this.traumas[vIdx], dt, false, vIdx);
+      }
+    });
+
+    // Finish condition
+    if (isBattle) {
+      const aliveCount = this.karts.filter((k) => k.battleBalloons > 0).length;
+      const shineWinner = this.battleVariant === 'shine' && this.karts.some((k) => k.shineHoldSec >= 20);
+      if (this.battleTimeLeft <= 0 || shineWinner || (this.battleVariant === 'balloon' && aliveCount <= 1)) {
+        this.finishRace();
+        return;
+      }
+    } else {
+      const humanDone = this.localKartIndices.some((ki) => this.karts[ki]?.finishedAt !== null);
+      if (humanDone) {
+        this.finishRace();
+        return;
+      }
+    }
+
+    this.hudTimer += dt;
+    if (this.hudTimer >= 0.08) {
+      this.hudTimer = 0;
+      this.pushHudSnapshot();
+    }
+  }
+
+  private applyProjectileHit(
+    target: KartPhysicsState,
+    ownerId: number,
+    kind: ProjectileKind,
+    label: string,
+    isBattle: boolean
+  ): void {
+    // Automatic rear-guard parry (Mario Kart World style!)
+    if (isRearGuardItem(target.item)) {
+      advanceKartItemQueue(target);
+      if (target.isHuman) {
+        this.audio.playParry();
+        this.setEventBanner(target.playerSlot, 'BLOQUÉ !');
+      }
+      this.burstParticles(target.x, target.y + 0.9, target.z, '#4ade80', 12, 5.5);
+      return;
+    }
+    if (target.shieldTimer > 0 && target.starTimer <= 0 && target.bulletTimer <= 0) {
+      target.shieldTimer = 0;
+      return;
+    }
+    if (target.starTimer > 0 || target.bulletTimer > 0 || target.invulnTimer > 0) {
+      return;
+    }
+
+    const attacker = this.karts.find((k) => k.id === ownerId);
+    if (attacker && attacker.id !== target.id) {
+      attacker.itemsHitCount += 1;
+      attacker.battleScore += 1;
+    }
+    target.hitsTakenCount += 1;
+
+    if (kind === 'ice-orb') {
+      target.freezeTimer = 2.0;
+      target.activeMalusLabel = 'GELÉ !';
+    } else {
+      target.spinoutTimer = kind === 'blue-shell' || kind === 'bob-omb' ? 1.6 : 1.25;
+      if (kind === 'blue-shell' || kind === 'bob-omb') target.vy = Math.max(target.vy, 9.5);
+    }
+
+    if (isBattle) {
+      if (this.battleVariant === 'balloon' && target.battleBalloons > 0) {
+        target.battleBalloons -= 1;
+        this.audio.playBalloonPop();
+      } else if (this.battleVariant === 'coins' && target.coins > 0) {
+        const lost = Math.min(3, target.coins);
+        target.coins -= lost;
+        if (attacker && attacker.id !== target.id) attacker.coins += lost;
+      } else if (this.battleVariant === 'shine' && this.shineHolderId === target.id) {
+        this.shineHolderId = null;
+        this.shinePickupCooldown = 1.2;
+      }
+    }
+
+    if (target.isHuman) {
+      this.audio.playSpinout();
+      this.setEventBanner(target.playerSlot, label);
+      const vIdx = this.localSlots.indexOf(target.playerSlot);
+      if (vIdx >= 0) this.traumas[vIdx] = Math.max(this.traumas[vIdx], kind === 'bob-omb' || kind === 'blue-shell' ? 0.85 : 0.6);
+    }
+  }
+
+  private stepHazards(dt: number, isBattle: boolean): void {
+    const wallLimit = this.circuit.roadHalfWidth + 3.2;
+
+    for (let i = this.greenShells.length - 1; i >= 0; i--) {
+      const sh = this.greenShells[i];
+      sh.life -= dt;
+      sh.bounceCooldown = Math.max(0, sh.bounceCooldown - dt);
+
+      // Homing steering for red-shell & blue-shell
+      if ((sh.kind === 'red-shell' || sh.kind === 'blue-shell') && sh.targetId !== undefined) {
+        const tgt = this.karts.find((k) => k.id === sh.targetId);
+        if (tgt) {
+          const desired = Math.atan2(-(tgt.x - sh.x), -(tgt.z - sh.z));
+          const diff = normalizeAngleDiff(desired - sh.heading);
+          sh.heading += Math.max(-5.2 * dt, Math.min(5.2 * dt, diff));
+        }
+      }
+
+      sh.x += -Math.sin(sh.heading) * sh.speed * dt;
+      sh.z += -Math.cos(sh.heading) * sh.speed * dt;
+
+      if (sh.kind === 'bob-omb') {
+        sh.vy -= 22 * dt;
+        sh.y = Math.max(0.55, sh.y + sh.vy * dt);
+        if (sh.y <= 0.56) {
+          sh.vy *= -0.45;
+          sh.speed *= 0.84;
+        }
+      } else if (isBattle) {
+        const r = Math.hypot(sh.x, sh.z);
+        if (r > BATTLE_ARENA_RADIUS - 1.5) {
+          if (sh.bouncesLeft > 0) {
+            sh.bouncesLeft -= 1;
+            const nx = -sh.x / r;
+            const nz = -sh.z / r;
+            const vx = -Math.sin(sh.heading);
+            const vz = -Math.cos(sh.heading);
+            const dot = vx * nx + vz * nz;
+            sh.heading = Math.atan2(-(vx - 2 * dot * nx), -(vz - 2 * dot * nz));
+          } else {
+            sh.life = 0;
+          }
+        }
+        sh.y = 0.55;
+      } else {
+        const near = findNearestTrackSample(this.samples, sh.x, sh.z, sh.sampleHintIdx);
+        sh.sampleHintIdx = near.index;
+        if (Math.abs(near.signedLateral) > wallLimit && sh.bounceCooldown <= 0) {
+          if (sh.bouncesLeft > 0) {
+            sh.bouncesLeft -= 1;
+            sh.bounceCooldown = 0.12;
+            const sign = near.signedLateral >= 0 ? 1 : -1;
+            sh.x = near.sample.x + near.sample.rx * sign * (wallLimit - 0.35);
+            sh.z = near.sample.z + near.sample.rz * sign * (wallLimit - 0.35);
+            const vx = -Math.sin(sh.heading);
+            const vz = -Math.cos(sh.heading);
+            const nx = -near.sample.rx * sign;
+            const nz = -near.sample.rz * sign;
+            const dot = vx * nx + vz * nz;
+            sh.heading = Math.atan2(-(vx - 2 * dot * nx), -(vz - 2 * dot * nz));
+            this.burstParticles(sh.x, near.sample.y + 0.7, sh.z, sh.kind === 'ice-orb' ? '#67e8f9' : '#4ade80', 8, 5);
+            this.audio.playShellBounce();
+          } else {
+            sh.life = 0;
+          }
+        }
+        sh.y = near.sample.y + 0.55;
+      }
+
+      sh.mesh.position.set(sh.x, sh.y, sh.z);
+      sh.mesh.rotation.y += dt * (sh.kind === 'bob-omb' ? 4 : 14);
+
+      let consumed = sh.life <= 0;
+      if (sh.kind === 'bob-omb' && sh.life <= 0) {
+        // Detonate Bob-omb AoE blast!
+        this.audio.playExplosion();
+        this.spawnShockwave(sh.x, sh.y, sh.z, '#ff6d00', 14);
+        this.burstParticles(sh.x, sh.y + 0.8, sh.z, '#f97316', 22, 9);
+        this.burstParticles(sh.x, sh.y + 1.0, sh.z, '#fde047', 12, 7);
+        for (const k of this.karts) {
+          if (Math.hypot(k.x - sh.x, k.z - sh.z) < 12.5) {
+            this.applyProjectileHit(k, sh.ownerId, 'bob-omb', 'EXPLOSION !', isBattle);
+          }
+        }
+      } else if (!consumed) {
+        for (const k of this.karts) {
+          const grace = sh.kind === 'bob-omb' ? 1.8 : 8.2;
+          if (k.id === sh.ownerId && sh.life > grace) continue;
+          if (Math.hypot(k.x - sh.x, k.z - sh.z) < 2.45) {
+            consumed = true;
+            if (sh.kind === 'bob-omb' || sh.kind === 'blue-shell') {
+              this.audio.playExplosion();
+              this.spawnShockwave(sh.x, sh.y, sh.z, sh.kind === 'blue-shell' ? '#38bdf8' : '#ff6d00', 14);
+              this.burstParticles(sh.x, sh.y + 0.6, sh.z, sh.kind === 'blue-shell' ? '#60a5fa' : '#f97316', 20, 8);
+              for (const other of this.karts) {
+                if (Math.hypot(other.x - sh.x, other.z - sh.z) < 10.5) {
+                  this.applyProjectileHit(other, sh.ownerId, sh.kind, sh.kind === 'blue-shell' ? 'CARAPACE BLEUE !' : 'EXPLOSION !', isBattle);
+                }
+              }
+            } else {
+              const pCol = sh.kind === 'ice-orb' ? '#67e8f9' : sh.kind === 'red-shell' ? '#f87171' : '#4ade80';
+              this.burstParticles(sh.x, sh.y + 0.4, sh.z, pCol, 16, 7);
+              const label = sh.kind === 'ice-orb' ? 'GELÉ !' : sh.kind === 'red-shell' ? 'CARAPACE ROUGE !' : 'CARAPACE !';
+              this.applyProjectileHit(k, sh.ownerId, sh.kind, label, isBattle);
+            }
+            break;
+          }
+        }
+      }
+      if (consumed) {
+        this.scene.remove(sh.mesh);
+        this.greenShells.splice(i, 1);
+      }
+    }
+
+    for (let i = this.bananaHazards.length - 1; i >= 0; i--) {
+      const ban = this.bananaHazards[i];
+      ban.life -= dt;
+      ban.mesh.rotation.y += dt * 1.1;
+      let consumed = ban.life <= 0;
+      if (!consumed) {
+        for (const k of this.karts) {
+          if (k.id === ban.ownerId && ban.life > 43.2) continue;
+          if (k.grounded && Math.hypot(k.x - ban.x, k.z - ban.z) < 2.2) {
+            consumed = true;
+            this.burstParticles(ban.x, ban.y + 0.5, ban.z, '#facc15', 10, 4.5);
+            this.applyProjectileHit(k, ban.ownerId, 'green-shell', 'BANANE !', isBattle);
+            break;
+          }
+        }
+      }
+      if (consumed) {
+        this.scene.remove(ban.mesh);
+        this.bananaHazards.splice(i, 1);
+      }
+    }
+  }
+
+  private updateShockwaves(dt: number): void {
+    for (let i = this.shockwaves.length - 1; i >= 0; i--) {
+      const sw = this.shockwaves[i];
+      sw.life -= dt;
+      const p = 1 - sw.life / sw.maxLife;
+      const sc = 1 + p * sw.maxScale;
+      sw.mesh.scale.set(sc, sc, 1);
+      (sw.mesh.material as THREE.MeshBasicMaterial).opacity = Math.max(0, 1 - p);
+      if (sw.life <= 0) {
+        this.scene.remove(sw.mesh);
+        sw.mesh.geometry.dispose();
+        (sw.mesh.material as THREE.Material).dispose();
+        this.shockwaves.splice(i, 1);
+      }
+    }
+  }
+
+  private animatePickups(dt: number, now: number): void {
+    for (const box of this.sceneAssets.itemBoxes) {
+      if (box.respawnTimer > 0) {
+        box.respawnTimer -= dt;
+        if (box.respawnTimer <= 0) box.mesh.visible = true;
+      } else {
+        box.mesh.rotation.y += dt * 1.9;
+        const cube = box.mesh.children[0];
+        if (cube) cube.rotation.x += dt * 0.9;
+        box.mesh.position.y = box.sample.y + 1.65 + Math.sin(now * 0.0042 + box.t * 25) * 0.28;
+      }
+    }
+    for (const coin of this.sceneAssets.coinMeshes) {
+      if (coin.respawnTimer > 0) {
+        coin.respawnTimer -= dt;
+        if (coin.respawnTimer <= 0) coin.mesh.visible = true;
+      } else {
+        coin.mesh.rotation.y += dt * 2.8;
+        coin.mesh.position.y = coin.sample.y + 0.95 + Math.sin(now * 0.0045 + coin.t * 40) * 0.16;
+      }
+    }
+  }
+
+  private updateParticles(dt: number): void {
+    let anyChange = false;
+    for (let i = 0; i < MAX_PARTICLES; i++) {
+      const p = this.particles[i];
+      if (!p.active) continue;
+      anyChange = true;
+      p.life -= dt;
+      if (p.life <= 0) {
+        p.active = false;
+        _dummy.position.set(0, -999, 0);
+        _dummy.scale.setScalar(0.001);
+      } else {
+        p.vy -= 12 * dt;
+        p.x += p.vx * dt;
+        p.y += p.vy * dt;
+        p.z += p.vz * dt;
+        const frac = p.life / p.maxLife;
+        _dummy.position.set(p.x, p.y, p.z);
+        _dummy.scale.setScalar(p.size * frac);
+        _dummy.rotation.set(p.life * 4, p.life * 3, 0);
+        _tmpColor.copy(p.color);
+        this.particleInst.setColorAt(i, _tmpColor);
+      }
+      _dummy.updateMatrix();
+      this.particleInst.setMatrixAt(i, _dummy.matrix);
+    }
+    if (anyChange) {
+      this.particleInst.instanceMatrix.needsUpdate = true;
+      if (this.particleInst.instanceColor) this.particleInst.instanceColor.needsUpdate = true;
+    }
+  }
+
+  private updateVisualRigs(dt: number, now: number): void {
+    const isBattle = this.mode === 'battle' && this.phase === 'racing';
+    for (let i = 0; i < this.karts.length; i++) {
+      const k = this.karts[i];
+      const rig = this.rigs[i];
+      rig.root.position.set(k.x, k.y, k.z);
+      rig.root.rotation.y = k.heading;
+
+      // Shrink scale from Kamek crystal!
+      const sScale = k.shrinkTimer > 0 ? 0.62 : 1.0;
+      rig.root.scale.setScalar(sScale);
+
+      // Rainbow star power shimmering glow
+      if (k.starTimer > 0) {
+        rig.bodyMat.emissive.setHSL(((now * 0.004 + i * 0.2) % 1), 1.0, 0.5);
+        rig.bodyMat.emissiveIntensity = 0.72;
+      } else {
+        rig.bodyMat.emissive.setHex(0x000000);
+        rig.bodyMat.emissiveIntensity = 0;
+      }
+
+      rig.root.visible =
+        k.invulnTimer > 0 && k.starTimer <= 0 && k.bulletTimer <= 0
+          ? Math.floor(now / 85) % 2 === 0
+          : true;
+
+      if (rig.nameTag) {
+        rig.nameTag.visible = this.phase === 'racing' && this.countdownTimer <= 0;
+      }
+
+      if (rig.hoverHeight > 0) {
+        rig.bodyTilt.position.y = rig.hoverHeight + Math.sin(now * 0.007 + i) * 0.09;
+      }
+
+      // 360-degree mid-air trick flip!
+      const trickFlip = k.trickAnimTimer > 0 ? (1 - k.trickAnimTimer / 0.52) * Math.PI * 2 : 0;
+      rig.bodyTilt.rotation.x = k.pitch + trickFlip;
+      rig.bodyTilt.rotation.z = k.roll;
+      rig.bodyTilt.scale.set(1 / Math.sqrt(k.squashY), k.squashY, 1 / Math.sqrt(k.squashY));
+
+      const groundY = isBattle ? 0 : (this.samples[Math.floor(k.trackT * this.samples.length) % this.samples.length]?.y ?? k.y);
+      rig.shadowDisc.position.y = Math.max(-3, -Math.max(0, k.y - groundY) + 0.05);
+
+      rig.frontWheels.forEach((fw) => {
+        fw.rotation.y = k.visualSteer;
+      });
+      rig.allWheelMeshes.forEach((w) => {
+        w.rotation.x = -k.wheelSpin;
+      });
+
+      // Boost flames + additive bloom glow halos!
+      const showFlame = k.boostTimer > 0 || k.starTimer > 0 || k.bulletTimer > 0;
+      rig.flameLeft.visible = showFlame;
+      rig.flameRight.visible = showFlame;
+      rig.flameGlowLeft.visible = showFlame;
+      rig.flameGlowRight.visible = showFlame;
+      if (showFlame) {
+        const flicker = 0.85 + Math.sin(now * 0.055 + i) * 0.32;
+        rig.flameLeft.scale.set(1, flicker, 1);
+        rig.flameRight.scale.set(1, flicker, 1);
+        const gs = 1.65 + Math.sin(now * 0.04 + i) * 0.35;
+        rig.flameGlowLeft.scale.set(gs, gs, 1);
+        rig.flameGlowRight.scale.set(gs, gs, 1);
+      }
+
+      rig.shieldDome.visible = k.shieldTimer > 0;
+      if (k.shieldTimer > 0) rig.shieldDome.rotation.y += dt * 3.0;
+
+      rig.magnetRing.visible = k.magnetTimer > 0;
+      if (k.magnetTimer > 0) {
+        const s = 0.92 + Math.sin(now * 0.012) * 0.14;
+        rig.magnetRing.scale.set(s, s, 1);
+      }
+
+      rig.curseRing.visible = k.slowMalusTimer > 0 || k.shrinkTimer > 0;
+      if (rig.curseRing.visible) {
+        rig.curseRing.rotation.z += dt * 5;
+        rig.curseRing.position.y = 2.25 + Math.sin(now * 0.015) * 0.2;
+      }
+
+      // Automatic trailing rear-guard item visuals
+      rig.rearBanana.visible = k.item === 'banana';
+      rig.rearGreenShell.visible = k.item === 'shell';
+      rig.rearRedShell.visible = k.item === 'red-shell';
+
+      // Status cube / Bullet Bill shell / Battle balloons
+      rig.iceCube.visible = k.freezeTimer > 0;
+      rig.bulletShell.visible = k.bulletTimer > 0;
+      rig.balloonMeshes.forEach((bm, bi) => {
+        bm.visible = isBattle && this.battleVariant === 'balloon' && bi < k.battleBalloons;
+        if (bm.visible) bm.position.y = 2.3 + (bi === 1 ? 0.24 : 0) + Math.sin(now * 0.005 + bi * 1.4) * 0.1;
+      });
+
+      if (k.drifting && k.driftTier > 0) {
+        rig.driftGlowMat.opacity = 0.95;
+        rig.driftGlowMat.color.set(
+          k.driftTier === 3 ? '#e879f9' : k.driftTier === 2 ? '#ff8800' : '#00e5ff'
+        );
+      } else if (k.boostTimer > 0 || k.starTimer > 0) {
+        rig.driftGlowMat.opacity = 0.9;
+        rig.driftGlowMat.color.set('#ffd60a');
+      } else {
+        rig.driftGlowMat.opacity = 0;
+      }
+    }
+  }
+
+  private updateCamera(
+    k: KartPhysicsState,
+    pos: THREE.Vector3,
+    look: THREE.Vector3,
+    cam: THREE.PerspectiveCamera,
+    trauma: number,
+    dt: number,
+    orbitFinish: boolean,
+    camIdx = 0
+  ): void {
+    if (orbitFinish) {
+      const r = 10.2;
+      _tmpCamPos.set(
+        k.x + Math.sin(this.attractAngle) * r,
+        k.y + 4.2,
+        k.z + Math.cos(this.attractAngle) * r
+      );
+      _tmpLook.set(k.x, k.y + 1.2, k.z);
+    } else {
+      // Dynamic low-angle Mario Kart 8 Deluxe chase camera!
+      const back = this.cameraMode === 'close' ? 7.8 : this.cameraMode === 'high' ? 14.0 : 10.6;
+      const height = this.cameraMode === 'close' ? 3.55 : this.cameraMode === 'high' ? 9.2 : 4.4;
+      const boostExtra = k.boostTimer > 0 || k.starTimer > 0 || k.bulletTimer > 0 ? 1.6 : 0;
+      const camYaw = k.heading + (k.drifting ? k.driftDir * 0.15 : 0);
+
+      _tmpCamPos.set(
+        k.x + Math.sin(camYaw) * (back + boostExtra),
+        k.y + height,
+        k.z + Math.cos(camYaw) * (back + boostExtra)
+      );
+      _tmpLook.set(
+        k.x - Math.sin(k.heading) * 8.6,
+        k.y + 1.35,
+        k.z - Math.cos(k.heading) * 8.6
+      );
+    }
+
+    const damp = 1 - Math.exp(-8.8 * dt);
+    pos.lerp(_tmpCamPos, damp);
+    look.lerp(_tmpLook, 1 - Math.exp(-11.5 * dt));
+
+    const shake = trauma * trauma * 0.65;
+    cam.position.set(
+      pos.x + (Math.random() - 0.5) * shake,
+      pos.y + (Math.random() - 0.5) * shake,
+      pos.z
+    );
+    cam.lookAt(look);
+
+    // Subtle heroic Dutch tilt (caméra inclinée) during sharp drifts & high-speed cornering!
+    const targetRoll = orbitFinish
+      ? 0
+      : k.drifting
+      ? k.driftDir * 0.088
+      : k.steerAngle * Math.min(1, k.speed / 28) * 0.036;
+    const prevRoll = this.camRoll[camIdx] ?? 0;
+    const nextRoll = prevRoll + (targetRoll - prevRoll) * (1 - Math.exp(-7.5 * dt));
+    this.camRoll[camIdx] = nextRoll;
+    cam.rotation.z += nextRoll;
+
+    // Wide dynamic FOV surging on boosts, Star Power & Bullet Bill!
+    const isSuper = k.boostTimer > 0 || k.starTimer > 0 || k.bulletTimer > 0;
+    const targetFov = isSuper ? 80 : 64 + Math.min(9, k.speed * 0.2);
+    const nextFov = cam.fov + (targetFov - cam.fov) * (1 - Math.exp(-7.0 * dt));
+    if (Math.abs(nextFov - cam.fov) > 0.05) {
+      cam.fov = nextFov;
+      cam.updateProjectionMatrix();
+    }
+  }
+
+  private renderViewports(): void {
+    const w = this.container.clientWidth || 1280;
+    const h = this.container.clientHeight || 720;
+    const count = this.phase === 'title' || this.phase === 'finished' ? 1 : Math.min(4, this.localKartIndices.length);
+
+    if (count <= 1) {
+      this.renderer.setScissorTest(false);
+      const nextAspect = w / Math.max(1, h);
+      if (Math.abs(this.cams[0].aspect - nextAspect) > 0.001) {
+        this.cams[0].aspect = nextAspect;
+        this.cams[0].updateProjectionMatrix();
+      }
+      this.renderer.setViewport(0, 0, w, h);
+      this.renderer.render(this.scene, this.cams[0]);
+      return;
+    }
+
+    this.renderer.setScissorTest(true);
+    const halfW = Math.floor(w / 2);
+    const halfH = Math.floor(h / 2);
+
+    const renderRect = (camIdx: number, x: number, y: number, rw: number, rh: number) => {
+      const cam = this.cams[camIdx];
+      const nextAspect = rw / Math.max(1, rh);
+      if (Math.abs(cam.aspect - nextAspect) > 0.001) {
+        cam.aspect = nextAspect;
+        cam.updateProjectionMatrix();
+      }
+      this.renderer.setViewport(x, y, rw, rh);
+      this.renderer.setScissor(x, y, rw, rh);
+      this.renderer.render(this.scene, cam);
+    };
+
+    if (count === 2) {
+      // Top = second local player, Bottom = first local player
+      renderRect(1, 0, halfH, w, h - halfH);
+      renderRect(0, 0, 0, w, halfH);
+    } else if (count === 3) {
+      // Top full width = player 0, Bottom left = player 1, Bottom right = player 2
+      renderRect(0, 0, halfH, w, h - halfH);
+      renderRect(1, 0, 0, halfW, halfH);
+      renderRect(2, halfW, 0, w - halfW, halfH);
+    } else {
+      // 2x2 quad grid
+      renderRect(0, 0, halfH, halfW, h - halfH);
+      renderRect(1, halfW, halfH, w - halfW, h - halfH);
+      renderRect(2, 0, 0, halfW, halfH);
+      renderRect(3, halfW, 0, w - halfW, halfH);
+    }
+  }
+
+  private finishRace(): void {
+    this.phase = 'finished';
+    this.audio.silenceLoops();
+    const isBattle = this.mode === 'battle';
+    const sorted = isBattle
+      ? sortKartsForBattle(this.karts, this.battleVariant)
+      : sortKartsByRank(this.karts);
+    const primarySlot = this.localSlots[0] ?? 0;
+    const won = sorted[0]?.playerSlot === primarySlot;
+    this.audio.playFinish(won);
+
+    const pKart = this.karts[this.localKartIndices[0]] ?? this.karts[0];
+    this.burstParticles(pKart.x, pKart.y + 2.5, pKart.z, '#f5a623', 22, 8);
+    this.burstParticles(pKart.x, pKart.y + 2.5, pKart.z, '#22d3ee', 18, 8);
+
+    const entries: RaceResultEntry[] = sorted.map((k, idx) => ({
+      id: k.id,
+      name: k.name,
+      isHuman: k.isHuman,
+      playerSlot: k.playerSlot,
+      paintHex: k.paintHex,
+      characterName: getCharacterById(k.characterId).name,
+      vehicleName: getKartById(k.kartId).name,
+      rank: idx + 1,
+      finishTimeSec: k.finishedAt !== null ? Number(k.finishedAt.toFixed(2)) : null,
+      bestLapSec: k.bestLapSec !== null ? Number(k.bestLapSec.toFixed(2)) : null,
+      gpPointsEarned: GP_POINTS[idx] ?? 1,
+      coinsCollected: k.coins,
+      battleScore: isBattle ? (this.battleVariant === 'shine' ? Math.round(k.shineHoldSec) : k.battleScore) : undefined,
+      battleBalloonsLeft: isBattle ? k.battleBalloons : undefined,
+    }));
+
+    this.pushHudSnapshot();
+    this.callbacks.onRaceFinished(entries, this.ghostRecording);
+  }
+
+  getP1Stats() {
+    const p1 = this.karts[this.localKartIndices[0]] ?? this.karts[0];
+    return {
+      ultraDrifts: p1?.ultraDriftsCount ?? 0,
+      coins: p1?.coins ?? 0,
+      rank: p1?.rank ?? 1,
+      medal:
+        p1?.finishedAt !== null && p1?.finishedAt !== undefined
+          ? evaluateMedal(p1.finishedAt, this.circuit, this.engineClass)
+          : ('none' as const),
+    };
+  }
+
+  private makeHud(k: KartPhysicsState): PlayerHudSnapshot {
+    const isBattle = this.mode === 'battle' && this.phase === 'racing';
+    const countdownVal =
+      this.countdownTimer > 0
+        ? Math.min(3, Math.ceil(this.countdownTimer))
+        : this.raceTime < 0.7 && this.phase === 'racing'
+        ? 0
+        : null;
+    const countdownHint =
+      this.countdownTimer > 2.05
+        ? 'Attendez « 2 » pour GAZ !'
+        : this.countdownTimer > 0.85
+        ? 'MAINTENANT !'
+        : null;
+    const banner = this.lapBanners[k.playerSlot];
+    const event = this.eventBanners[k.playerSlot];
+    return {
+      playerSlot: k.playerSlot,
+      name: k.name,
+      paintHex: k.paintHex,
+      rank: k.rank,
+      totalRacers: this.karts.length,
+      lap: Math.min(this.totalLaps, k.lap),
+      totalLaps: this.totalLaps,
+      speedKmh: Math.max(0, Math.round(k.speed * 3.85)),
+      coins: k.coins,
+      maxCoins: MAX_RACE_COINS,
+      item: k.item,
+      secondaryItem: k.secondaryItem,
+      itemCharges:
+        k.item === 'mega-turbo'
+          ? k.megaTurboCharges
+          : k.item === 'ice-flower'
+          ? k.iceCharges
+          : k.item
+          ? 1
+          : 0,
+      itemSpinning: k.itemRouletteTimer > 0,
+      rearGuardActive: isRearGuardItem(k.item),
+      driftTier: k.driftTier,
+      driftPct: Math.min(1, k.driftCharge / 2.3),
+      boosting: k.boostTimer > 0,
+      shielded: k.shieldTimer > 0,
+      starActive: k.starTimer > 0,
+      bulletActive: k.bulletTimer > 0,
+      frozen: k.freezeTimer > 0,
+      magnetActive: k.magnetTimer > 0,
+      malusLabel: k.activeMalusLabel,
+      wrongWay: k.wrongWay,
+      fallen: k.fallen,
+      recovering: k.recoverTimer > 0,
+      slipstream: k.slipstreamCharge > 0.65,
+      bestLapSec: k.bestLapSec,
+      lapTimeSec: Math.max(0, this.raceTime - k.lapStartTime),
+      raceTimeSec: this.raceTime,
+      lapBanner: banner?.text ?? null,
+      eventBanner: event?.text ?? null,
+      countdown: countdownVal,
+      countdownHint,
+      battleVariant: isBattle ? this.battleVariant : undefined,
+      battleTimeLeft: isBattle ? Math.ceil(this.battleTimeLeft) : undefined,
+      battleBalloons: isBattle ? k.battleBalloons : undefined,
+      battleScore: isBattle ? k.battleScore : undefined,
+      hasShine: isBattle && this.shineHolderId === k.id,
+      shineCountdown: isBattle ? Math.max(0, Math.ceil(20 - k.shineHoldSec)) : undefined,
+    };
+  }
+
+  private pushHudSnapshot(): void {
+    if (this.karts.length === 0) return;
+    const huds = this.localKartIndices
+      .map((ki) => this.karts[ki])
+      .filter((k): k is KartPhysicsState => Boolean(k))
+      .map((k) => this.makeHud(k));
+
+    const localSet = new Set(this.localSlots);
+    const primarySlot = this.localSlots[0] ?? 0;
+    const minimapRacers: MinimapRacer[] = this.karts.map((k) => {
+      const pt = this.toMap(k.x, k.z);
+      return {
+        id: k.id,
+        x: pt.x,
+        y: pt.y,
+        color: k.paintHex,
+        isLocal: localSet.has(k.playerSlot),
+        isPrimary: k.playerSlot === primarySlot,
+      };
+    });
+    const hudKey = huds
+      .map((h) => `${h.rank}:${h.lap}:${h.speedKmh}:${h.coins}:${h.item}:${h.secondaryItem}:${h.itemCharges}:${h.driftTier}:${Math.round(h.driftPct * 20)}:${h.countdown}:${h.eventBanner}:${h.lapBanner}:${h.wrongWay}:${h.fallen}:${h.starActive}:${h.bulletActive}:${h.frozen}:${h.battleTimeLeft}:${h.battleBalloons}:${Math.floor(h.raceTimeSec * 10)}`)
+      .join('|');
+    if (hudKey === this.lastHudKey && this.phase === 'title') return;
+    this.lastHudKey = hudKey;
+    this.callbacks.onHudUpdate(huds, minimapRacers);
+  }
+
+  dispose(): void {
+    this.disposed = true;
+    if (this.syncUnsub) {
+      this.syncUnsub();
+      this.syncUnsub = null;
+    }
+    this.syncClient = null;
+    clearTimeout(this.frameId);
+    cancelAnimationFrame(this.frameId);
+    this.resizeObserver.disconnect();
+    window.removeEventListener('keydown', this.handleKeyDown);
+    window.removeEventListener('keyup', this.handleKeyUp);
+    window.removeEventListener('pointerdown', this.handleFirstGesture);
+    window.removeEventListener('blur', this.handleWindowBlur);
+    document.removeEventListener('visibilitychange', this.handleWindowBlur);
+    this.renderer.domElement.removeEventListener('webglcontextlost', this.handleContextLost);
+    this.renderer.domElement.removeEventListener('webglcontextrestored', this.handleContextRestored);
+    this.audio.dispose();
+    if (this.scene) {
+      this.greenShells.forEach((s) => this.scene.remove(s.mesh));
+      this.bananaHazards.forEach((b) => this.scene.remove(b.mesh));
+      disposeSceneHierarchy(this.scene);
+    }
+    this.sharedShellDomeGeo.dispose();
+    this.sharedShellRimGeo.dispose();
+    this.sharedShellStripeGeo.dispose();
+    this.sharedShellDomeMat.dispose();
+    this.sharedRedShellMat.dispose();
+    this.sharedBlueShellMat.dispose();
+    this.sharedShellRimMat.dispose();
+    this.sharedShellStripeMat.dispose();
+    this.sharedRedStripeMat.dispose();
+    this.sharedBlueStripeMat.dispose();
+    this.sharedBananaFlapGeo.dispose();
+    this.sharedBananaCoreGeo.dispose();
+    this.sharedBananaStemGeo.dispose();
+    this.sharedBananaPeelMat.dispose();
+    this.sharedBananaStemMat.dispose();
+    this.sharedBombGeo.dispose();
+    this.sharedBombMat.dispose();
+    this.sharedBombFuseMat.dispose();
+    this.sharedIceOrbGeo.dispose();
+    this.sharedIceOrbMat.dispose();
+    this.envTex.dispose();
+    this.renderer.dispose();
+    if (this.renderer.domElement.parentNode === this.container) {
+      this.container.removeChild(this.renderer.domElement);
+    }
+  }
+}

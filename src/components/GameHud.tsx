@@ -1,0 +1,900 @@
+import React, { useCallback, useEffect, useState } from 'react';
+import {
+  Bomb,
+  Camera,
+  ChevronDown,
+  ChevronLeft,
+  ChevronRight,
+  ChevronUp,
+  Coins,
+  CornerUpLeft,
+  Feather,
+  Flame,
+  Gauge,
+  Gem,
+  Magnet,
+  Pause,
+  Radio,
+  RotateCcw,
+  Shield,
+  Skull,
+  Snowflake,
+  Sparkles,
+  Star,
+  Sun,
+  Volume2,
+  VolumeX,
+} from 'lucide-react';
+import type {
+  CameraMode,
+  GameMode,
+  ItemType,
+  MinimapPoint,
+  MinimapRacer,
+  PlayerHudSnapshot,
+  SplitOrientation,
+} from '../game/types';
+
+interface GameHudProps {
+  mode: GameMode;
+  huds: PlayerHudSnapshot[];
+  circuitName: string;
+  minimapTrack: MinimapPoint[];
+  minimapRacers: MinimapRacer[];
+  splitOrientation: SplitOrientation;
+  cameraMode: CameraMode;
+  audioEnabled: boolean;
+  autoThrottle: boolean;
+  onPause: () => void;
+  onRestart: () => void;
+  onToggleAudio: () => void;
+  onToggleAutoThrottle: () => void;
+  onCycleCamera: () => void;
+  onRecover: (localIdx: number) => void;
+  onTouch: (localIdx: number, ctrl: 'left' | 'right' | 'throttle' | 'brake' | 'drift' | 'item', active: boolean) => void;
+}
+
+const MushroomIcon: React.FC<{ className?: string }> = ({ className }) => (
+  <svg viewBox="0 0 24 24" className={className} aria-hidden="true">
+    <path d="M4 13c0-5 3.6-9 8-9s8 4 8 9z" fill="#ef4444" stroke="#ffffff" strokeWidth="1.2" />
+    <circle cx="9" cy="8.5" r="1.8" fill="#fef9c3" />
+    <circle cx="15" cy="9.5" r="1.5" fill="#fef9c3" />
+    <rect x="8.2" y="13" width="7.6" height="6.8" rx="2.5" fill="#fef3c7" stroke="#b45309" strokeWidth="1.1" />
+    <circle cx="10.6" cy="16" r="0.9" fill="#0f172a" />
+    <circle cx="13.4" cy="16" r="0.9" fill="#0f172a" />
+  </svg>
+);
+
+const BananaIcon: React.FC<{ className?: string }> = ({ className }) => (
+  <svg viewBox="0 0 24 24" className={className} aria-hidden="true">
+    <rect x="11" y="2.8" width="2.2" height="3.2" rx="0.8" fill="#78350f" />
+    <path d="M12 5.5c1.8 4 4.8 9.2 8.2 12.2-2.6 1.2-4.8.4-6.4-1.6-1 1.4-2.6 1.4-3.6 0-1.6 2-3.8 2.8-6.4 1.6 3.4-3 6.4-8.2 8.2-12.2z" fill="#facc15" stroke="#a16207" strokeWidth="1.2" strokeLinejoin="round" />
+  </svg>
+);
+
+const makeShellIcon = (domeHex: string, patchHex: string, edgeHex: string): React.FC<{ className?: string }> =>
+  ({ className }) => (
+    <svg viewBox="0 0 24 24" className={className} aria-hidden="true">
+      <path d="M4.5 14.5C4.5 8.8 7.8 5 12 5s7.5 3.8 7.5 9.5z" fill={domeHex} stroke={edgeHex} strokeWidth="1.2" />
+      <polygon points="12,6.8 15.2,9.2 14.2,13 9.8,13 8.8,9.2" fill={patchHex} stroke="#0f172a" strokeWidth="1" />
+      <rect x="3.5" y="14" width="17" height="4.2" rx="2.1" fill="#f8fafc" stroke="#1e293b" strokeWidth="1.1" />
+    </svg>
+  );
+
+const GreenShellIcon = makeShellIcon('#16a34a', '#4ade80', '#dcfce7');
+const RedShellIcon = makeShellIcon('#dc2626', '#fca5a5', '#fee2e2');
+const BlueShellIcon = makeShellIcon('#2563eb', '#93c5fd', '#dbeafe');
+
+const ITEM_META: Record<
+  ItemType,
+  { label: string; color: string; Icon: React.ComponentType<{ className?: string }> }
+> = {
+  mushroom: { label: 'CHAMP.', color: 'text-red-300', Icon: MushroomIcon },
+  banana: { label: 'BANANE', color: 'text-yellow-300', Icon: BananaIcon },
+  shell: { label: 'VERTE', color: 'text-emerald-300', Icon: GreenShellIcon },
+  'red-shell': { label: 'ROUGE', color: 'text-rose-300', Icon: RedShellIcon },
+  'blue-shell': { label: 'BLEUE', color: 'text-blue-300', Icon: BlueShellIcon },
+  star: { label: 'ÉTOILE', color: 'text-amber-300', Icon: Star },
+  'bullet-bill': { label: 'BALLE', color: 'text-slate-100', Icon: Flame },
+  'bob-omb': { label: 'BOMBE', color: 'text-orange-300', Icon: Bomb },
+  feather: { label: 'PLUME', color: 'text-sky-200', Icon: Feather },
+  'ice-flower': { label: 'GLACE', color: 'text-cyan-300', Icon: Snowflake },
+  kamek: { label: 'KAMEK', color: 'text-purple-300', Icon: Gem },
+  'mega-turbo': { label: 'TRIPLE', color: 'text-orange-300', Icon: Sparkles },
+  shield: { label: 'ÉGIDE', color: 'text-emerald-300', Icon: Shield },
+  magnet: { label: 'AIMANT', color: 'text-yellow-300', Icon: Magnet },
+  emp: { label: 'IEM', color: 'text-sky-300', Icon: Radio },
+  curse: { label: 'MALUS', color: 'text-purple-300', Icon: Skull },
+};
+
+function formatTime(sec: number): string {
+  const m = Math.floor(sec / 60);
+  const s = Math.floor(sec % 60);
+  const d = Math.floor((sec % 1) * 10);
+  return `${m}:${String(s).padStart(2, '0')}.${d}`;
+}
+
+export const GameHud: React.FC<GameHudProps> = React.memo(({
+  mode,
+  huds,
+  circuitName,
+  minimapTrack,
+  minimapRacers,
+  splitOrientation,
+  cameraMode,
+  audioEnabled,
+  autoThrottle,
+  onPause,
+  onRestart,
+  onToggleAudio,
+  onToggleAutoThrottle,
+  onCycleCamera,
+  onRecover,
+  onTouch,
+}) => {
+  const [isTouchDevice, setIsTouchDevice] = useState(false);
+  const [isShortLandscape, setIsShortLandscape] = useState(false);
+  const [activeBtns, setActiveBtns] = useState<Record<string, boolean>>({});
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const mq = window.matchMedia?.('(pointer: coarse)');
+    const sync = () => {
+      setIsTouchDevice(Boolean(mq?.matches || window.innerWidth < 1024));
+      setIsShortLandscape(window.innerHeight < 520 && window.innerWidth >= 600);
+    };
+    sync();
+    window.addEventListener('resize', sync);
+    mq?.addEventListener?.('change', sync);
+    return () => {
+      window.removeEventListener('resize', sync);
+      mq?.removeEventListener?.('change', sync);
+    };
+  }, []);
+
+  const setCtrl = useCallback(
+    (localIdx: number, ctrl: 'left' | 'right' | 'throttle' | 'brake' | 'drift' | 'item', active: boolean) => {
+      const key = `${localIdx}:${ctrl}`;
+      setActiveBtns((prev) => (prev[key] === active ? prev : { ...prev, [key]: active }));
+      onTouch(localIdx, ctrl, active);
+    },
+    [onTouch]
+  );
+
+  // Unified slide-steer pad: allows rolling thumb smoothly from left to right without lifting
+  const handleSteerPointer = useCallback(
+    (localIdx: number, e: React.PointerEvent<HTMLDivElement>) => {
+      if (e.type === 'pointerdown') {
+        e.currentTarget.setPointerCapture(e.pointerId);
+      }
+      if (e.type === 'pointerup' || e.type === 'pointercancel' || e.type === 'lostpointercapture') {
+        setCtrl(localIdx, 'left', false);
+        setCtrl(localIdx, 'right', false);
+        return;
+      }
+      if (e.buttons === 0 && e.pointerType === 'mouse') return;
+      const rect = e.currentTarget.getBoundingClientRect();
+      const relX = (e.clientX - rect.left) / Math.max(1, rect.width);
+      // Small 8% deadzone in the exact center for clean straight driving
+      setCtrl(localIdx, 'left', relX < 0.46);
+      setCtrl(localIdx, 'right', relX > 0.54);
+    },
+    [setCtrl]
+  );
+
+  const p1 = huds[0];
+  if (!p1) return null;
+
+  const viewCount = huds.length;
+  const trackPath =
+    minimapTrack.map((p, i) => `${i === 0 ? 'M' : 'L'}${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(' ') + ' Z';
+
+  const renderItemSlot = (hud: PlayerHudSnapshot, localIdx: number, compact = false) => {
+    const meta = hud.item ? ITEM_META[hud.item] : null;
+    const secMeta = hud.secondaryItem ? ITEM_META[hud.secondaryItem] : null;
+    const Icon = meta?.Icon;
+    const SecIcon = secMeta?.Icon;
+    const sz = compact ? 'h-10 w-10 sm:h-11 sm:w-11' : 'h-11 w-11 sm:h-14 sm:w-14';
+    const secSz = compact ? 'h-7 w-7 sm:h-8 sm:w-8' : 'h-8 w-8 sm:h-10 sm:w-10';
+    return (
+      <div className="flex items-center gap-1 sm:gap-1.5">
+        <button
+          type="button"
+          tabIndex={-1}
+          disabled={!hud.item || hud.itemSpinning}
+          onPointerDown={(e) => {
+            e.currentTarget.blur();
+            onTouch(localIdx, 'item', true);
+          }}
+          onPointerUp={() => onTouch(localIdx, 'item', false)}
+          onPointerCancel={() => onTouch(localIdx, 'item', false)}
+          aria-label={meta ? `Utiliser ${meta.label}` : 'Aucun objet'}
+          className={`pointer-events-auto relative flex ${sz} flex-col items-center justify-center rounded-xl border transition-colors cursor-pointer ${
+            meta && !hud.itemSpinning
+              ? hud.rearGuardActive
+                ? 'border-emerald-400 bg-[#0b1018]/92 text-white'
+                : 'border-amber-400 bg-[#0b1018]/92 text-white'
+              : 'border-white/25 bg-[#0b1018]/80 text-slate-300'
+          }`}
+        >
+          {meta && Icon ? (
+            <>
+              <Icon className={`${compact ? 'h-5 w-5' : 'h-5 w-5 sm:h-6 sm:w-6'} ${hud.itemSpinning ? 'opacity-50' : meta.color}`} />
+              <span className="mt-0.5 text-[7px] font-bold tracking-wider sm:text-[8px]">{meta.label}</span>
+              {hud.itemCharges > 1 && (
+                <span className="absolute -right-1.5 -top-1.5 rounded-full bg-orange-500 px-1.5 py-0.5 font-mono-num text-[9px] font-bold text-slate-950">
+                  x{hud.itemCharges}
+                </span>
+              )}
+              {hud.rearGuardActive && (
+                <span className="absolute -left-1.5 -top-1.5 rounded-full bg-emerald-400 p-0.5 text-slate-950" title="Protection arrière active">
+                  <Shield className="h-2.5 w-2.5" />
+                </span>
+              )}
+              {!compact && !hud.itemSpinning && (
+                <span className="absolute -bottom-2 rounded bg-amber-400 px-1 font-mono-num text-[8px] font-bold text-slate-950">
+                  {localIdx === 0 ? 'E' : 'F'}
+                </span>
+              )}
+            </>
+          ) : (
+            <span className="text-xs font-bold text-slate-300">?</span>
+          )}
+        </button>
+
+        {/* Secondary reserve slot */}
+        <div
+          aria-label={secMeta ? `Réserve ${secMeta.label}` : 'Emplacement réserve vide'}
+          className={`relative flex ${secSz} flex-col items-center justify-center rounded-lg border ${
+            secMeta ? 'border-white/45 bg-[#0b1018]/90' : 'border-white/25 bg-[#0b1018]/78 text-slate-400'
+          }`}
+        >
+          {secMeta && SecIcon ? (
+            <SecIcon className={`${compact ? 'h-4 w-4' : 'h-4 w-4 sm:h-5 sm:w-5'} ${secMeta.color}`} />
+          ) : (
+            <span className="text-[10px] font-bold">2</span>
+          )}
+        </div>
+      </div>
+    );
+  };
+
+  const renderMinimapBox = (sizeClass: string) => (
+    <div className={`${sizeClass} rounded-xl border border-white/15 bg-[#0b1018]/82 p-1`}>
+      <svg viewBox="0 0 100 100" className="h-full w-full" aria-label="Mini-carte du circuit">
+        <path d={trackPath} fill="none" stroke="rgba(148,163,184,0.35)" strokeWidth="6" strokeLinejoin="round" />
+        <path d={trackPath} fill="none" stroke="rgba(248,250,252,0.78)" strokeWidth="2.6" strokeLinejoin="round" />
+        {minimapRacers.map((r) => (
+          <circle
+            key={r.id}
+            cx={r.x}
+            cy={r.y}
+            r={r.isPrimary ? 5.2 : r.isLocal ? 4.6 : 3.4}
+            fill={r.color}
+            stroke={r.isLocal ? '#ffffff' : '#0b1018'}
+            strokeWidth={r.isLocal ? 1.6 : 0.9}
+          />
+        ))}
+      </svg>
+    </div>
+  );
+
+  const renderTouchControls = (localIdx: number, colorHex: string, compact = false) => {
+    const leftOn = Boolean(activeBtns[`${localIdx}:left`]);
+    const rightOn = Boolean(activeBtns[`${localIdx}:right`]);
+    const gazOn = Boolean(activeBtns[`${localIdx}:throttle`]);
+    const brakeOn = Boolean(activeBtns[`${localIdx}:brake`]);
+    const driftOn = Boolean(activeBtns[`${localIdx}:drift`]);
+    const arrowSz = compact ? 'h-12 w-12' : 'h-[58px] w-[58px]';
+    const actSz = compact ? 'h-11 px-2.5 text-[10px]' : 'h-[52px] px-3 text-[11px]';
+
+    return (
+      <div className="pointer-events-auto flex w-full items-end justify-between gap-2">
+        {/* Left thumb: unified directional slide-steering pad (◄ ►) */}
+        <div
+          role="group"
+          aria-label={`Direction joueur ${localIdx + 1}`}
+          onPointerDown={(e) => handleSteerPointer(localIdx, e)}
+          onPointerMove={(e) => {
+            if (e.currentTarget.hasPointerCapture(e.pointerId)) handleSteerPointer(localIdx, e);
+          }}
+          onPointerUp={(e) => handleSteerPointer(localIdx, e)}
+          onPointerCancel={(e) => handleSteerPointer(localIdx, e)}
+          onLostPointerCapture={(e) => handleSteerPointer(localIdx, e)}
+          className="touch-game flex items-center gap-1 rounded-2xl border border-white/15 bg-[#0b1018]/72 p-1"
+        >
+          <div
+            style={{ borderColor: leftOn ? colorHex : `${colorHex}80`, color: leftOn ? '#0b1018' : colorHex, backgroundColor: leftOn ? colorHex : 'rgba(11,16,24,0.88)' }}
+            className={`flex ${arrowSz} items-center justify-center rounded-xl border transition-transform ${leftOn ? 'scale-95' : ''}`}
+          >
+            <ChevronLeft className={compact ? 'h-6 w-6' : 'h-8 w-8'} />
+          </div>
+          <div
+            style={{ borderColor: rightOn ? colorHex : `${colorHex}80`, color: rightOn ? '#0b1018' : colorHex, backgroundColor: rightOn ? colorHex : 'rgba(11,16,24,0.88)' }}
+            className={`flex ${arrowSz} items-center justify-center rounded-xl border transition-transform ${rightOn ? 'scale-95' : ''}`}
+          >
+            <ChevronRight className={compact ? 'h-6 w-6' : 'h-8 w-8'} />
+          </div>
+        </div>
+
+        {/* Right thumb: Gas, Brake, Drift & Recover */}
+        <div className="flex flex-col items-end gap-1.5">
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              tabIndex={-1}
+              onPointerDown={(e) => {
+                e.currentTarget.setPointerCapture(e.pointerId);
+                setCtrl(localIdx, 'drift', true);
+              }}
+              onPointerUp={() => setCtrl(localIdx, 'drift', false)}
+              onPointerCancel={() => setCtrl(localIdx, 'drift', false)}
+              onLostPointerCapture={() => setCtrl(localIdx, 'drift', false)}
+              aria-label={`Dérapage joueur ${localIdx + 1}`}
+              className={`touch-game flex ${actSz} items-center justify-center rounded-xl border font-bold transition-transform cursor-pointer ${
+                driftOn
+                  ? 'scale-95 border-cyan-300 bg-cyan-400 text-slate-950'
+                  : 'border-cyan-400/60 bg-[#0b1018]/88 text-cyan-300'
+              }`}
+            >
+              DRIFT
+            </button>
+            <button
+              type="button"
+              tabIndex={-1}
+              onPointerDown={(e) => {
+                e.currentTarget.blur();
+                onRecover(localIdx);
+              }}
+              aria-label={`Remonter sur la route joueur ${localIdx + 1}`}
+              title="Remonter sur la route (R)"
+              className={`touch-game flex ${compact ? 'h-11 w-11' : 'h-[52px] w-[52px]'} flex-col items-center justify-center rounded-xl border border-white/25 bg-[#0b1018]/88 text-slate-200 active:scale-95 active:bg-white/20 cursor-pointer`}
+            >
+              <CornerUpLeft className="h-4 w-4" />
+              <span className="text-[8px] font-bold">ROUTE</span>
+            </button>
+          </div>
+
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              tabIndex={-1}
+              onPointerDown={(e) => {
+                e.currentTarget.setPointerCapture(e.pointerId);
+                setCtrl(localIdx, 'brake', true);
+              }}
+              onPointerUp={() => setCtrl(localIdx, 'brake', false)}
+              onPointerCancel={() => setCtrl(localIdx, 'brake', false)}
+              onLostPointerCapture={() => setCtrl(localIdx, 'brake', false)}
+              aria-label={`Freiner ou reculer joueur ${localIdx + 1}`}
+              className={`touch-game flex ${compact ? 'h-11 px-2.5 text-[10px]' : 'h-[54px] px-3.5 text-[11px]'} items-center justify-center gap-1 rounded-xl border font-bold transition-transform cursor-pointer ${
+                brakeOn
+                  ? 'scale-95 border-rose-300 bg-rose-500 text-white'
+                  : 'border-rose-400/55 bg-[#0b1018]/88 text-rose-300'
+              }`}
+            >
+              <ChevronDown className="h-4 w-4" />
+              <span>FREIN</span>
+            </button>
+            <button
+              type="button"
+              tabIndex={-1}
+              onPointerDown={(e) => {
+                e.currentTarget.setPointerCapture(e.pointerId);
+                setCtrl(localIdx, 'throttle', true);
+              }}
+              onPointerUp={() => setCtrl(localIdx, 'throttle', false)}
+              onPointerCancel={() => setCtrl(localIdx, 'throttle', false)}
+              onLostPointerCapture={() => setCtrl(localIdx, 'throttle', false)}
+              aria-label={`Accélérer joueur ${localIdx + 1}`}
+              className={`touch-game flex ${compact ? 'h-11 px-3 text-[10px]' : 'h-[54px] px-4 text-xs'} items-center justify-center gap-1 rounded-xl border font-bold transition-transform cursor-pointer ${
+                gazOn || (autoThrottle && !brakeOn && isTouchDevice)
+                  ? gazOn
+                    ? 'scale-95 border-emerald-300 bg-emerald-400 text-slate-950'
+                    : 'border-emerald-400/75 bg-emerald-500/20 text-emerald-200'
+                  : 'border-emerald-400/55 bg-[#0b1018]/88 text-emerald-300'
+              }`}
+            >
+              <ChevronUp className="h-4 w-4" />
+              <span>GAZ</span>
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  };
+
+  const renderUtilityButtons = () => (
+    <div className="pointer-events-auto flex items-center gap-1 sm:gap-1.5">
+      <button
+        type="button"
+        tabIndex={-1}
+        onClick={(e) => {
+          e.currentTarget.blur();
+          onToggleAutoThrottle();
+        }}
+        aria-label={`Auto-gaz ${autoThrottle ? 'actif' : 'désactivé'}`}
+        title={`Auto-gaz : ${autoThrottle ? 'ON' : 'OFF'}`}
+        className={`flex h-8 w-8 items-center justify-center rounded-lg border bg-[#0b1018]/85 cursor-pointer sm:h-10 sm:w-10 ${
+          autoThrottle
+            ? 'border-emerald-400/50 text-emerald-300'
+            : 'border-white/15 text-slate-400'
+        }`}
+      >
+        <Gauge className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
+      </button>
+      <button
+        type="button"
+        tabIndex={-1}
+        onClick={(e) => {
+          e.currentTarget.blur();
+          onCycleCamera();
+        }}
+        aria-label={`Changer caméra (${cameraMode})`}
+        title={`Caméra : ${cameraMode}`}
+        className="flex h-8 w-8 items-center justify-center rounded-lg border border-white/15 bg-[#0b1018]/85 text-slate-200 hover:border-amber-400 hover:text-amber-300 cursor-pointer sm:h-10 sm:w-10"
+      >
+        <Camera className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
+      </button>
+      <button
+        type="button"
+        tabIndex={-1}
+        onClick={(e) => {
+          e.currentTarget.blur();
+          onToggleAudio();
+        }}
+        aria-label={audioEnabled ? 'Couper le son' : 'Activer le son'}
+        className="flex h-8 w-8 items-center justify-center rounded-lg border border-white/15 bg-[#0b1018]/85 text-slate-200 hover:border-amber-400 hover:text-amber-300 cursor-pointer sm:h-10 sm:w-10"
+      >
+        {audioEnabled ? <Volume2 className="h-3.5 w-3.5 sm:h-4 sm:w-4" /> : <VolumeX className="h-3.5 w-3.5 sm:h-4 sm:w-4" />}
+      </button>
+      <button
+        type="button"
+        tabIndex={-1}
+        onClick={(e) => {
+          e.currentTarget.blur();
+          onRestart();
+        }}
+        aria-label="Recommencer la course"
+        className="flex h-8 w-8 items-center justify-center rounded-lg border border-white/15 bg-[#0b1018]/85 text-slate-200 hover:border-amber-400 hover:text-amber-300 cursor-pointer sm:h-10 sm:w-10"
+      >
+        <RotateCcw className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
+      </button>
+      <button
+        type="button"
+        tabIndex={-1}
+        onClick={(e) => {
+          e.currentTarget.blur();
+          onPause();
+        }}
+        aria-label="Pause"
+        className="flex h-8 w-8 items-center justify-center rounded-lg border border-white/15 bg-[#0b1018]/85 text-slate-200 hover:border-amber-400 hover:text-amber-300 cursor-pointer sm:h-10 sm:w-10"
+      >
+        <Pause className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
+      </button>
+    </div>
+  );
+
+  const renderStatusBadges = (hud: PlayerHudSnapshot) => (
+    <div className="flex flex-wrap items-center gap-1.5 text-[10px] font-bold">
+      {hud.starActive && <span className="rounded bg-amber-400 px-1.5 py-0.5 text-slate-950">ÉTOILE !</span>}
+      {hud.bulletActive && <span className="rounded bg-rose-500 px-1.5 py-0.5 text-white">BILL BALLE</span>}
+      {hud.frozen && <span className="rounded bg-cyan-400 px-1.5 py-0.5 text-slate-950">GELÉ !</span>}
+      {hud.rearGuardActive && <span className="rounded bg-emerald-500/30 px-1.5 py-0.5 text-emerald-200">GARDE AR.</span>}
+      {hud.slipstream && <span className="rounded bg-cyan-500/25 px-1.5 py-0.5 text-cyan-200">ASPIRATION</span>}
+      {hud.shielded && <span className="rounded bg-emerald-500/25 px-1.5 py-0.5 text-emerald-200">ÉGIDE</span>}
+      {hud.magnetActive && <span className="rounded bg-amber-500/25 px-1.5 py-0.5 text-amber-200">AIMANT</span>}
+      {hud.malusLabel && !hud.frozen && <span className="rounded bg-purple-600/80 px-1.5 py-0.5 text-white">{hud.malusLabel}</span>}
+      {hud.fallen && <span className="rounded bg-red-600/85 px-1.5 py-0.5 text-white">CHUTE !</span>}
+      {hud.recovering && <span className="rounded bg-sky-500/85 px-1.5 py-0.5 text-slate-950">RETOUR PISTE…</span>}
+    </div>
+  );
+
+  // --- MULTI-VIEWPORT SPLIT MODE (2, 3, or 4 local players) ---
+  if (viewCount >= 2) {
+    const renderSplitCell = (hud: PlayerHudSnapshot, localIdx: number, rotateTop = false, compact = false) => {
+      const driftBarColor =
+        hud.driftTier === 3 ? 'bg-violet-400' : hud.driftTier === 2 ? 'bg-orange-400' : hud.driftTier === 1 ? 'bg-cyan-400' : 'bg-slate-400';
+
+      return (
+        <div className={`relative flex h-full w-full flex-col justify-between p-2.5 sm:p-3 ${rotateTop ? 'rotate-180' : ''}`}>
+          {/* Top bar */}
+          <div className="flex items-start justify-between gap-2">
+            <div
+              className="flex items-center gap-2 rounded-xl border bg-[#0b1018]/86 px-2.5 py-1.5"
+              style={{ borderColor: `${hud.paintHex}77` }}
+            >
+              <div>
+                <div
+                  className="font-display text-xl font-bold leading-none tabular-nums"
+                  style={{ color: hud.paintHex }}
+                >
+                  {hud.rank}<span className="text-[11px] text-slate-300">/{hud.totalRacers}</span>
+                </div>
+                <div className="mt-0.5 font-mono-num text-[10px] text-slate-300">
+                  {hud.name} ·{' '}
+                  {hud.battleVariant === 'balloon'
+                    ? `${hud.battleBalloons ?? 0} bal. · ${hud.battleTimeLeft ?? 0}s`
+                    : hud.battleVariant === 'shine'
+                    ? hud.hasShine
+                      ? `SOLEIL ${hud.shineCountdown}s`
+                      : 'Soleil'
+                    : hud.battleVariant === 'bob-omb'
+                    ? `${hud.battleScore ?? 0} KO · ${hud.battleTimeLeft ?? 0}s`
+                    : hud.battleVariant === 'coins'
+                    ? `${hud.coins} pc. · ${hud.battleTimeLeft ?? 0}s`
+                    : `T${hud.lap}/${hud.totalLaps}`}
+                </div>
+              </div>
+              {renderItemSlot(hud, localIdx, true)}
+            </div>
+
+            <div className="flex flex-col items-end gap-1">
+              {renderStatusBadges(hud)}
+              <div className="flex items-baseline gap-1.5">
+                <span className="inline-flex items-center gap-0.5 font-mono-num text-[10px] font-bold text-amber-300 hud-stroke">
+                  <Coins className="h-3 w-3" /> {hud.coins}
+                </span>
+                <span className="font-display text-2xl font-bold italic leading-none text-white hud-stroke tabular-nums">
+                  {hud.speedKmh}
+                </span>
+                <span className="text-[10px] font-bold text-slate-300 hud-stroke">KM/H</span>
+              </div>
+              <div className="h-1.5 w-20 overflow-hidden rounded-full border border-white/20 bg-[#0b1018]/85">
+                <div
+                  className={`h-full w-full origin-left ${driftBarColor}`}
+                  style={{ transform: `scaleX(${(hud.boosting ? 1 : hud.driftPct).toFixed(3)})` }}
+                />
+              </div>
+            </div>
+          </div>
+
+          {/* Center mini banner */}
+          {(hud.wrongWay || hud.eventBanner || hud.lapBanner) && (
+            <div className="pointer-events-none flex flex-col items-center gap-1 text-center">
+              {hud.wrongWay && (
+                <span className="rounded bg-red-600/90 px-2.5 py-0.5 font-display text-sm font-bold text-white">
+                  CONTRE-SENS
+                </span>
+              )}
+              {hud.lapBanner && (
+                <span className="font-display text-xl font-bold italic text-white hud-stroke">{hud.lapBanner}</span>
+              )}
+              {hud.eventBanner && (
+                <span className="font-display text-base font-bold italic text-amber-300 hud-stroke">{hud.eventBanner}</span>
+              )}
+            </div>
+          )}
+
+          {/* Bottom touch bar */}
+          <div className="flex w-full items-end">
+            {renderTouchControls(localIdx, hud.paintHex, compact)}
+          </div>
+        </div>
+      );
+    };
+
+    return (
+      <div className="pointer-events-none fixed inset-0 z-20">
+        {viewCount === 2 && (
+          <>
+            <div className="fixed inset-x-0 top-0 h-1/2 border-b-[3px] border-white/40">
+              {renderSplitCell(huds[1], 1, splitOrientation === 'face-to-face', true)}
+            </div>
+            <div className="fixed inset-x-0 bottom-0 h-1/2">
+              {renderSplitCell(huds[0], 0, false, false)}
+            </div>
+          </>
+        )}
+
+        {viewCount === 3 && (
+          <>
+            <div className="fixed inset-x-0 top-0 h-1/2 border-b-[3px] border-white/40">
+              {renderSplitCell(huds[0], 0, false, true)}
+            </div>
+            <div className="fixed bottom-0 left-0 h-1/2 w-1/2 border-r-[2px] border-white/40">
+              {renderSplitCell(huds[1], 1, false, true)}
+            </div>
+            <div className="fixed bottom-0 right-0 h-1/2 w-1/2">
+              {renderSplitCell(huds[2], 2, false, true)}
+            </div>
+          </>
+        )}
+
+        {viewCount >= 4 && (
+          <div className="fixed inset-0 grid grid-cols-2 grid-rows-2">
+            <div className="border-b-[2px] border-r-[2px] border-white/40">{renderSplitCell(huds[0], 0, false, true)}</div>
+            <div className="border-b-[2px] border-white/40">{renderSplitCell(huds[1], 1, false, true)}</div>
+            <div className="border-r-[2px] border-white/40">{renderSplitCell(huds[2], 2, false, true)}</div>
+            <div>{renderSplitCell(huds[3], 3, false, true)}</div>
+          </div>
+        )}
+
+        {/* Shared floating utility bar (and compact minimap for 2P) centered directly on the split divider line */}
+        <div className="fixed left-1/2 top-1/2 z-30 flex -translate-x-1/2 -translate-y-1/2 items-center gap-2">
+          {viewCount === 2 && (
+            <div className="hidden sm:block">
+              {renderMinimapBox('h-12 w-12')}
+            </div>
+          )}
+          {renderUtilityButtons()}
+        </div>
+
+        {/* Shared Countdown */}
+        {p1.countdown !== null && (
+          <div className="pointer-events-none fixed inset-x-0 top-[26%] z-30 text-center">
+            <div
+              key={p1.countdown}
+              className={`animate-hud-pop font-display text-7xl font-bold italic hud-stroke ${
+                p1.countdown === 0 ? 'text-emerald-400' : 'text-amber-400'
+              }`}
+            >
+              {p1.countdown === 0 ? 'GO !' : p1.countdown}
+            </div>
+          </div>
+        )}
+      </div>
+    );
+  }
+
+  // --- SINGLE FULLSCREEN VIEWPORT ---
+  const driftBarColor =
+    p1.driftTier === 3 ? 'bg-violet-400' : p1.driftTier === 2 ? 'bg-orange-400' : p1.driftTier === 1 ? 'bg-cyan-400' : 'bg-slate-400';
+
+  const speedFxIntensity =
+    p1.starActive || p1.bulletActive
+      ? 1
+      : p1.boosting
+        ? 0.85
+        : p1.slipstream
+          ? 0.55
+          : p1.speedKmh > 125
+            ? Math.min(0.6, (p1.speedKmh - 125) / 75)
+            : 0;
+  const speedFxColor = p1.starActive
+    ? '#fde047'
+    : p1.bulletActive
+      ? '#fb7185'
+      : p1.boosting
+        ? '#fb923c'
+        : '#7dd3fc';
+  const speedLines = [
+    [6, 10, 26, 28], [16, 4, 31, 25], [30, 2, 39, 22], [44, 0, 47, 20],
+    [58, 0, 54, 20], [72, 2, 62, 22], [86, 5, 70, 26], [96, 12, 76, 30],
+    [99, 26, 79, 38], [100, 44, 80, 47], [99, 62, 79, 57], [94, 78, 74, 66],
+    [84, 92, 68, 73], [70, 99, 60, 77], [54, 100, 52, 79], [36, 99, 44, 77],
+    [20, 94, 35, 72], [8, 84, 27, 67], [2, 68, 22, 59], [0, 50, 20, 50],
+    [1, 32, 21, 41], [4, 20, 24, 34],
+  ];
+
+  return (
+    <div className="pointer-events-none fixed inset-0 z-20 flex flex-col justify-between">
+      {/* Radial wind streaks & boost edge glow */}
+      {speedFxIntensity > 0.02 && (
+        <div
+          aria-hidden="true"
+          className="pointer-events-none fixed inset-0 z-0 transition-opacity duration-150"
+          style={{
+            opacity: speedFxIntensity,
+            background: `radial-gradient(ellipse at center, transparent 58%, ${speedFxColor}24 100%)`,
+          }}
+        >
+          <svg viewBox="0 0 100 100" preserveAspectRatio="none" className="h-full w-full">
+            {speedLines.map(([x1, y1, x2, y2], idx) => (
+              <line
+                key={idx}
+                x1={x1}
+                y1={y1}
+                x2={x2}
+                y2={y2}
+                stroke={idx % 3 === 0 ? '#ffffff' : speedFxColor}
+                strokeWidth={idx % 2 === 0 ? '0.45' : '0.28'}
+                strokeOpacity={idx % 3 === 0 ? 0.55 : 0.42}
+                strokeLinecap="round"
+              />
+            ))}
+          </svg>
+        </div>
+      )}
+
+      {/* Top Row */}
+      <div className="relative z-20 flex items-start justify-between gap-2 p-2.5 sm:gap-3 sm:p-5 pt-safe">
+        <div className="flex items-start gap-2.5 sm:gap-4">
+          <div className="flex items-end gap-2">
+            <span className="font-display text-5xl font-bold italic leading-none text-amber-400 hud-stroke tabular-nums sm:text-6xl">
+              {p1.rank}
+            </span>
+            <div className="pb-1 text-left">
+              <div className="text-[11px] font-bold tracking-wider text-slate-300 hud-stroke">
+                / {p1.totalRacers}
+              </div>
+              <div className="font-mono-num text-[10px] font-semibold text-white hud-stroke whitespace-nowrap sm:text-xs">
+                {p1.battleVariant ? (
+                  p1.battleVariant === 'balloon' ? (
+                    <span className="inline-flex items-center gap-1">
+                      {Array.from({ length: 3 }).map((_, i) => (
+                        <span
+                          key={i}
+                          className={`inline-block h-2.5 w-2.5 rounded-full border border-white/60 ${
+                            i < (p1.battleBalloons ?? 0) ? 'bg-rose-500' : 'bg-slate-700/60'
+                          }`}
+                        />
+                      ))}
+                      <span className="ml-1 text-slate-200">{p1.battleTimeLeft ?? 0}s</span>
+                    </span>
+                  ) : p1.battleVariant === 'shine' ? (
+                    <span className="inline-flex items-center gap-1 text-amber-300">
+                      <Sun className="h-3.5 w-3.5" />
+                      {p1.hasShine ? `${p1.shineCountdown}s !` : 'Capturez le Soleil'}
+                    </span>
+                  ) : p1.battleVariant === 'bob-omb' ? (
+                    <span>{p1.battleScore ?? 0} KO · {p1.battleTimeLeft ?? 0}s</span>
+                  ) : (
+                    <span>{p1.coins} pièces · {p1.battleTimeLeft ?? 0}s</span>
+                  )
+                ) : (
+                  `T${p1.lap}/${p1.totalLaps}`
+                )}
+              </div>
+            </div>
+          </div>
+
+          {mode !== 'time-trial' && renderItemSlot(p1, 0, false)}
+
+          <div className="hidden pt-1 sm:block">
+            <div className="font-mono-num text-lg font-bold text-white hud-stroke">
+              {p1.battleVariant ? `${p1.battleTimeLeft !== undefined && p1.battleVariant !== 'shine' ? `${p1.battleTimeLeft}s` : formatTime(p1.raceTimeSec)}` : formatTime(p1.raceTimeSec)}
+            </div>
+            <div className="text-[11px] text-slate-300 hud-stroke">
+              {p1.battleVariant ? 'Arène Bataille' : circuitName}
+              {!p1.battleVariant && p1.bestLapSec !== null ? ` · M. ${formatTime(p1.bestLapSec)}` : ''}
+            </div>
+          </div>
+        </div>
+
+        <div className="flex flex-col items-end gap-2">
+          {renderUtilityButtons()}
+          {renderStatusBadges(p1)}
+        </div>
+      </div>
+
+      {/* Center Countdown / Lap / Event / Wrong-Way Flash Banners */}
+      <div
+        className={`pointer-events-none fixed inset-x-0 z-20 flex flex-col items-center gap-1 text-center ${
+          isShortLandscape ? 'top-2.5' : 'top-[13%] sm:top-[3.5%]'
+        }`}
+      >
+        {p1.countdown !== null && (
+          <>
+            <div
+              key={p1.countdown}
+              className={`animate-hud-pop font-display font-bold italic hud-stroke ${
+                isShortLandscape ? 'text-6xl leading-none' : 'text-7xl sm:text-8xl'
+              } ${p1.countdown === 0 ? 'text-emerald-400' : 'text-amber-400'}`}
+            >
+              {p1.countdown === 0 ? 'GO !' : p1.countdown}
+            </div>
+            {p1.countdownHint && (
+              <div className="rounded-md bg-[#0b1018]/78 px-3 py-1 text-xs font-semibold text-amber-200">
+                {p1.countdownHint}
+              </div>
+            )}
+          </>
+        )}
+        {p1.wrongWay && (
+          <div className="rounded-lg bg-red-600/90 px-4 py-1.5 font-display text-xl font-bold tracking-wider text-white">
+            CONTRE-SENS
+          </div>
+        )}
+        {p1.lapBanner && (
+          <div className="animate-hud-pop font-display text-4xl font-bold italic text-white hud-stroke">
+            {p1.lapBanner}
+          </div>
+        )}
+        {p1.eventBanner && (
+          <div className="animate-hud-pop font-display text-2xl font-bold italic text-amber-300 hud-stroke">
+            {p1.eventBanner}
+          </div>
+        )}
+      </div>
+
+      {/* Bottom Row: Touch Layout (portrait & landscape) vs Desktop Layout */}
+      {isTouchDevice ? (
+        <div
+          className={`relative z-20 flex w-full flex-col ${
+            isShortLandscape ? 'gap-1.5 px-3 pb-2.5 pt-1' : 'gap-2 p-3'
+          } pb-safe`}
+        >
+          {/* Info row above touch buttons: minimap on left, coins + speed on right */}
+          <div className="flex items-end justify-between gap-2">
+            {renderMinimapBox(isShortLandscape ? 'h-16 w-16' : 'h-20 w-20')}
+
+            <div className="flex flex-col items-end gap-1">
+              <div className="flex items-center gap-3 text-xs font-bold text-amber-300 hud-stroke tabular-nums">
+                <span className="inline-flex items-center gap-1">
+                  <Coins className="h-3.5 w-3.5" />
+                  <span className="font-mono-num">
+                    {p1.battleVariant === 'coins' ? p1.coins : `${p1.coins}/${p1.maxCoins}`}
+                  </span>
+                </span>
+              </div>
+
+              <div className="flex items-baseline gap-1.5">
+                <span
+                  className={`font-display font-bold italic leading-none hud-stroke tabular-nums ${
+                    isShortLandscape ? 'text-3xl' : 'text-4xl'
+                  } ${p1.boosting ? 'text-amber-300' : 'text-white'}`}
+                >
+                  {p1.speedKmh}
+                </span>
+                <span className="text-[11px] font-bold text-slate-300 hud-stroke">KM/H</span>
+              </div>
+
+              <div className="h-1.5 w-24 overflow-hidden rounded-full border border-white/20 bg-[#0b1018]/85 sm:h-2 sm:w-28">
+                <div
+                  className={`h-full w-full origin-left ${driftBarColor}`}
+                  style={{ transform: `scaleX(${(p1.boosting ? 1 : p1.driftPct).toFixed(3)})` }}
+                />
+              </div>
+            </div>
+          </div>
+
+          {/* Full-width two-thumb driving bar: ◄ ► on bottom-left, DRIFT/ROUTE/FREIN/GAZ on bottom-right */}
+          <div className="w-full">
+            {renderTouchControls(0, p1.paintHex, isShortLandscape)}
+          </div>
+        </div>
+      ) : (
+        <div className="relative z-20 flex flex-row items-end justify-between p-5 pb-safe">
+          {/* Desktop minimap + recover button */}
+          <div className="flex items-end gap-3">
+            {renderMinimapBox('h-28 w-28 lg:h-32 lg:w-32')}
+
+            <button
+              type="button"
+              tabIndex={-1}
+              onClick={(e) => {
+                e.currentTarget.blur();
+                onRecover(0);
+              }}
+              aria-label="Remonter sur la route"
+              className="pointer-events-auto inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-white/20 bg-[#0b1018]/80 px-3 py-1.5 text-[11px] font-semibold text-slate-200 hover:border-cyan-400 hover:text-cyan-300 cursor-pointer"
+            >
+              <CornerUpLeft className="h-3.5 w-3.5" />
+              <span>Route (R)</span>
+            </button>
+          </div>
+
+          <div className="flex flex-col items-end gap-1.5">
+            <div className="flex items-center gap-3 text-xs font-bold text-amber-300 hud-stroke tabular-nums">
+              <span className="inline-flex items-center gap-1">
+                <Coins className="h-3.5 w-3.5" />
+                <span className="font-mono-num">
+                  {p1.battleVariant === 'coins' ? p1.coins : `${p1.coins}/${p1.maxCoins}`}
+                </span>
+              </span>
+            </div>
+
+            <div className="flex items-baseline gap-1.5">
+              <span
+                className={`font-display text-5xl font-bold italic leading-none hud-stroke tabular-nums ${
+                  p1.boosting ? 'text-amber-300' : 'text-white'
+                }`}
+              >
+                {p1.speedKmh}
+              </span>
+              <span className="text-xs font-bold text-slate-300 hud-stroke">KM/H</span>
+            </div>
+
+            <div className="h-2 w-32 overflow-hidden rounded-full border border-white/20 bg-[#0b1018]/85">
+              <div
+                className={`h-full w-full origin-left ${driftBarColor}`}
+                style={{ transform: `scaleX(${(p1.boosting ? 1 : p1.driftPct).toFixed(3)})` }}
+              />
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+});

@@ -1,0 +1,8 @@
+{
+  "name": "kartouche",
+  "description": "Suite PWA hors ligne pour l\u0027avion sur Android : écran scindable pour deux joueurs, on garde uniquement le jeu de kart en local et on le maximise",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

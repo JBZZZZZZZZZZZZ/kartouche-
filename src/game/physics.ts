@@ -1,0 +1,1055 @@
+import { ENGINE_CLASSES, getKartById, MAX_RACE_COINS } from './catalog';
+import {
+  computeCombinedStats,
+  computeTrackHeading,
+  findNearestTrackSample,
+  normalizeAngleDiff,
+  sampleTrackAtT,
+  type TrackSample,
+} from './trackMath';
+import type {
+  BattleVariant,
+  CircuitDef,
+  ControlInput,
+  EngineClass,
+  ItemType,
+  KartPhysicsState,
+  MedalTier,
+  StartBoostResult,
+  StatBlock,
+} from './types';
+
+export interface StepEvents {
+  boosted: boolean;
+  boostTier: number;
+  jumped: boolean;
+  landed: boolean;
+  trick: boolean;
+  lapCompleted: boolean;
+  finished: boolean;
+  driftStarted: boolean;
+  wrongWay: boolean;
+  wallHit: number;      // >0 strength on guardrail bounce
+  fellOffTrack: boolean;
+  recovered: boolean;
+}
+
+export const DRIFT_TIER_THRESHOLDS = [0, 0.52, 1.28, 2.3] as const;
+
+export function getDriftTier(chargeSec: number): 0 | 1 | 2 | 3 {
+  if (chargeSec >= DRIFT_TIER_THRESHOLDS[3]) return 3;
+  if (chargeSec >= DRIFT_TIER_THRESHOLDS[2]) return 2;
+  if (chargeSec >= DRIFT_TIER_THRESHOLDS[1]) return 1;
+  return 0;
+}
+
+export function getDriftReleaseBoost(tier: 0 | 1 | 2 | 3): { duration: number; strength: number } {
+  switch (tier) {
+    case 3:
+      return { duration: 2.0, strength: 17.5 };
+    case 2:
+      return { duration: 1.32, strength: 13.5 };
+    case 1:
+      return { duration: 0.78, strength: 9.6 };
+    default:
+      return { duration: 0, strength: 0 };
+  }
+}
+
+export function computeBaseTopSpeedFromStats(stats: StatBlock, engineClass: EngineClass, coins: number): number {
+  const cls = ENGINE_CLASSES[engineClass];
+  const statBonus = (stats.topSpeed - 6) * 1.15;
+  const coinBonus = Math.min(MAX_RACE_COINS, Math.max(0, coins)) * 0.28;
+  return (36.5 + statBonus + coinBonus) * cls.speedMult;
+}
+
+export function computeAccelerationFromStats(stats: StatBlock, engineClass: EngineClass): number {
+  const cls = ENGINE_CLASSES[engineClass];
+  return (19.5 + (stats.accel - 6) * 1.55) * cls.accelMult;
+}
+
+export function computeHandlingFromStats(stats: StatBlock): number {
+  return 1.9 + (stats.handling - 6) * 0.14;
+}
+
+export function computeDriftRateFromStats(stats: StatBlock): number {
+  return 0.9 + (stats.drift - 6) * 0.085;
+}
+
+/**
+ * Evaluates Mario Kart-style start boost timing during the 3-2-1-GO countdown.
+ * Pressing throttle just after "2" (countdown remaining ~0.95..2.02s) grants a full turbo!
+ * Holding throttle from the very beginning ("3") stalls the engine at GO.
+ */
+export function evaluateStartBoost(
+  firstThrottleAtCountdown: number | null,
+  throttleHeldAtGo: boolean
+): StartBoostResult {
+  if (!throttleHeldAtGo || firstThrottleAtCountdown === null) return 'none';
+  if (firstThrottleAtCountdown > 2.35) return 'stall';
+  if (firstThrottleAtCountdown >= 0.88 && firstThrottleAtCountdown <= 2.1) return 'turbo';
+  if (firstThrottleAtCountdown >= 0.15) return 'mini';
+  return 'none';
+}
+
+export function isRearGuardItem(item: ItemType | null): boolean {
+  return item === 'banana' || item === 'shell' || item === 'red-shell';
+}
+
+export function grantItemToKart(kart: KartPhysicsState, newItem: ItemType): boolean {
+  if (!kart.item) {
+    kart.item = newItem;
+    kart.megaTurboCharges = newItem === 'mega-turbo' ? 3 : 0;
+    kart.iceCharges = newItem === 'ice-flower' ? 3 : 0;
+    kart.itemRouletteTimer = 0.65;
+    return true;
+  }
+  if (!kart.secondaryItem) {
+    kart.secondaryItem = newItem;
+    return true;
+  }
+  return false;
+}
+
+export function advanceKartItemQueue(kart: KartPhysicsState): void {
+  kart.item = kart.secondaryItem;
+  kart.secondaryItem = null;
+  if (kart.item) {
+    kart.megaTurboCharges = kart.item === 'mega-turbo' ? 3 : 0;
+    kart.iceCharges = kart.item === 'ice-flower' ? 3 : 0;
+  } else {
+    kart.megaTurboCharges = 0;
+    kart.iceCharges = 0;
+  }
+}
+
+export function rollWeightedItem(
+  rank: number,
+  randomValue = Math.random(),
+  battleVariant?: BattleVariant
+): ItemType {
+  const r = Math.max(0, Math.min(0.9999, randomValue));
+  if (battleVariant === 'bob-omb') return 'bob-omb';
+  if (battleVariant) {
+    if (r < 0.2) return 'red-shell';
+    if (r < 0.36) return 'shell';
+    if (r < 0.5) return 'bob-omb';
+    if (r < 0.62) return 'banana';
+    if (r < 0.74) return 'ice-flower';
+    if (r < 0.84) return 'feather';
+    if (r < 0.92) return 'star';
+    return 'mushroom';
+  }
+  if (rank === 1) {
+    if (r < 0.34) return 'banana';
+    if (r < 0.58) return 'shell';
+    if (r < 0.72) return 'feather';
+    if (r < 0.84) return 'ice-flower';
+    if (r < 0.93) return 'bob-omb';
+    return 'mushroom';
+  }
+  if (rank <= 3) {
+    if (r < 0.22) return 'mushroom';
+    if (r < 0.4) return 'red-shell';
+    if (r < 0.54) return 'shell';
+    if (r < 0.66) return 'ice-flower';
+    if (r < 0.76) return 'banana';
+    if (r < 0.85) return 'bob-omb';
+    if (r < 0.93) return 'feather';
+    return 'kamek';
+  }
+  if (r < 0.18) return 'mushroom';
+  if (r < 0.34) return 'mega-turbo';
+  if (r < 0.49) return 'star';
+  if (r < 0.63) return 'bullet-bill';
+  if (r < 0.75) return 'blue-shell';
+  if (r < 0.86) return 'red-shell';
+  if (r < 0.93) return 'kamek';
+  return 'bob-omb';
+}
+
+export function evaluateMedal(timeSec: number, circuit: CircuitDef, engineClass: EngineClass): MedalTier {
+  const scale =
+    engineClass === '50cc'
+      ? 1.28
+      : engineClass === '100cc'
+      ? 1.12
+      : engineClass === '200cc'
+      ? 0.9
+      : 1.0;
+  if (timeSec <= circuit.platinumTimeSec * scale) return 'platinum';
+  if (timeSec <= circuit.goldTimeSec * scale) return 'gold';
+  if (timeSec <= circuit.silverTimeSec * scale) return 'silver';
+  if (timeSec <= circuit.bronzeTimeSec * scale) return 'bronze';
+  return 'none';
+}
+
+export function dampScalar(current: number, target: number, lambda: number, dt: number): number {
+  return current + (target - current) * (1 - Math.exp(-lambda * dt));
+}
+
+export function createInitialKartState(params: {
+  id: number;
+  name: string;
+  isHuman: boolean;
+  playerSlot: number;
+  characterId: string;
+  personality: KartPhysicsState['personality'];
+  kartId: string;
+  paintHex: string;
+  accentHex: string;
+  startSample: TrackSample;
+  row: number;
+  colOffset: number;
+}): KartPhysicsState {
+  const { startSample, row, colOffset } = params;
+  const heading = computeTrackHeading(startSample);
+  const x = startSample.x - startSample.tx * (row * 5.6 + 2.8) + startSample.rx * colOffset;
+  const z = startSample.z - startSample.tz * (row * 5.6 + 2.8) + startSample.rz * colOffset;
+  const kartDef = getKartById(params.kartId);
+  const stats = computeCombinedStats(params.kartId, params.characterId);
+
+  return {
+    id: params.id,
+    name: params.name,
+    isHuman: params.isHuman,
+    playerSlot: params.playerSlot,
+    characterId: params.characterId,
+    personality: params.personality,
+    kartId: params.kartId,
+    category: kartDef.category,
+    paintHex: params.paintHex,
+    accentHex: params.accentHex,
+    stats,
+    x,
+    y: startSample.y,
+    z,
+    vy: 0,
+    grounded: true,
+    pitch: 0,
+    roll: 0,
+    heading,
+    steerAngle: 0,
+    visualSteer: 0,
+    speed: 0,
+    lateralSpeed: 0,
+    lap: 1,
+    lapStartTime: 0,
+    bestLapSec: null,
+    checkpoint: 0,
+    trackT: 0.99,
+    distFromCenter: Math.abs(colOffset),
+    progress: -0.01 * (row + 1),
+    onRoad: true,
+    onIce: false,
+    onMud: false,
+    wrongWay: false,
+    fallen: false,
+    recoverTimer: 0,
+    invulnTimer: 0,
+    drifting: false,
+    driftDir: 0,
+    driftCharge: 0,
+    driftTier: 0,
+    boostTimer: 0,
+    boostStrength: 0,
+    spinoutTimer: 0,
+    shieldTimer: 0,
+    magnetTimer: 0,
+    starTimer: 0,
+    bulletTimer: 0,
+    freezeTimer: 0,
+    shrinkTimer: 0,
+    stallTimer: 0,
+    trickAnimTimer: 0,
+    slowMalusTimer: 0,
+    smokeMalusTimer: 0,
+    activeMalusLabel: null,
+    megaTurboCharges: 0,
+    iceCharges: 0,
+    slipstreamCharge: 0,
+    item: null,
+    secondaryItem: null,
+    itemRouletteTimer: 0,
+    coins: 0,
+    battleBalloons: 3,
+    battleScore: 0,
+    shineHoldSec: 0,
+    rank: params.id + 1,
+    finishedAt: null,
+    laneOffset: ((params.id % 3) - 1) * 2.2,
+    aiLaneTimer: 1.5 + params.id * 0.7,
+    aiItemDelay: 2.0,
+    trickDoneInAir: false,
+    lastPadHitTime: -10,
+    lastSafeX: x,
+    lastSafeY: startSample.y,
+    lastSafeZ: z,
+    lastSafeHeading: heading,
+    lastSafeT: 0.99,
+    wheelSpin: 0,
+    squashY: 1,
+    ultraDriftsCount: 0,
+    itemsHitCount: 0,
+    hitsTakenCount: 0,
+  };
+}
+
+/**
+ * Cleanly lifts and resets a fallen or stuck kart back onto the center of the track
+ * facing the forward tangent, clearing spinout/drift and granting brief invulnerability.
+ */
+export function recoverKartToTrack(kart: KartPhysicsState, samples: TrackSample[]): void {
+  const nearest = findNearestTrackSample(samples, kart.x, kart.z, Math.floor(kart.trackT * samples.length));
+  // Prefer nearest safe track centerline slightly ahead so player never falls into same trap
+  const safeSample = sampleTrackAtT(samples, nearest.t);
+  kart.x = safeSample.x;
+  kart.y = safeSample.y + 1.8;
+  kart.z = safeSample.z;
+  kart.vy = 0;
+  kart.heading = computeTrackHeading(safeSample);
+  kart.speed = Math.max(8, kart.speed * 0.35);
+  kart.lateralSpeed = 0;
+  kart.drifting = false;
+  kart.driftDir = 0;
+  kart.driftCharge = 0;
+  kart.driftTier = 0;
+  kart.spinoutTimer = 0;
+  kart.fallen = false;
+  kart.grounded = false;
+  kart.recoverTimer = 0.75;
+  kart.invulnTimer = 2.0;
+  kart.wrongWay = false;
+  kart.lastSafeX = safeSample.x;
+  kart.lastSafeY = safeSample.y;
+  kart.lastSafeZ = safeSample.z;
+  kart.lastSafeHeading = kart.heading;
+  kart.lastSafeT = safeSample.t;
+}
+
+export function stepKartPhysics(
+  kart: KartPhysicsState,
+  input: ControlInput,
+  samples: TrackSample[],
+  circuit: CircuitDef,
+  engineClass: EngineClass,
+  totalLaps: number,
+  raceTime: number,
+  dt: number,
+  sampleHintIdx?: number,
+  smartSteering = false
+): StepEvents {
+  const events: StepEvents = {
+    boosted: false,
+    boostTier: 0,
+    jumped: false,
+    landed: false,
+    trick: false,
+    lapCompleted: false,
+    finished: false,
+    driftStarted: false,
+    wrongWay: false,
+    wallHit: 0,
+    fellOffTrack: false,
+    recovered: false,
+  };
+
+  // Active manual recovery ("Remonter sur la route")
+  if (input.recoverJustPressed && kart.recoverTimer <= 0) {
+    recoverKartToTrack(kart, samples);
+    events.recovered = true;
+    return events;
+  }
+
+  if (kart.recoverTimer > 0) kart.recoverTimer = Math.max(0, kart.recoverTimer - dt);
+  if (kart.invulnTimer > 0) kart.invulnTimer = Math.max(0, kart.invulnTimer - dt);
+  if (kart.magnetTimer > 0) kart.magnetTimer = Math.max(0, kart.magnetTimer - dt);
+  if (kart.shieldTimer > 0) kart.shieldTimer = Math.max(0, kart.shieldTimer - dt);
+  if (kart.starTimer > 0) kart.starTimer = Math.max(0, kart.starTimer - dt);
+  if (kart.bulletTimer > 0) kart.bulletTimer = Math.max(0, kart.bulletTimer - dt);
+  if (kart.freezeTimer > 0) kart.freezeTimer = Math.max(0, kart.freezeTimer - dt);
+  if (kart.shrinkTimer > 0) kart.shrinkTimer = Math.max(0, kart.shrinkTimer - dt);
+  if (kart.stallTimer > 0) kart.stallTimer = Math.max(0, kart.stallTimer - dt);
+  if (kart.trickAnimTimer > 0) kart.trickAnimTimer = Math.max(0, kart.trickAnimTimer - dt);
+  if (kart.itemRouletteTimer > 0) kart.itemRouletteTimer = Math.max(0, kart.itemRouletteTimer - dt);
+
+  if (kart.slowMalusTimer > 0) {
+    kart.slowMalusTimer = Math.max(0, kart.slowMalusTimer - dt);
+    if (kart.slowMalusTimer <= 0 && kart.smokeMalusTimer <= 0 && kart.freezeTimer <= 0 && kart.shrinkTimer <= 0) {
+      kart.activeMalusLabel = null;
+    }
+  }
+  if (kart.smokeMalusTimer > 0) {
+    kart.smokeMalusTimer = Math.max(0, kart.smokeMalusTimer - dt);
+    if (kart.slowMalusTimer <= 0 && kart.smokeMalusTimer <= 0 && kart.freezeTimer <= 0 && kart.shrinkTimer <= 0) {
+      kart.activeMalusLabel = null;
+    }
+  }
+  if (kart.freezeTimer <= 0 && kart.shrinkTimer <= 0 && kart.slowMalusTimer <= 0 && kart.smokeMalusTimer <= 0) {
+    kart.activeMalusLabel = null;
+  }
+
+  // Locate nearest track segment
+  const nearest = findNearestTrackSample(samples, kart.x, kart.z, sampleHintIdx);
+  const trackHalfW = circuit.roadHalfWidth;
+  kart.trackT = nearest.t;
+  kart.distFromCenter = nearest.distXZ;
+  kart.onRoad = nearest.distXZ <= trackHalfW + 0.9;
+  kart.onIce = nearest.sample.isIce && kart.onRoad && kart.category !== 'hover';
+  kart.onMud = nearest.sample.isMud && kart.onRoad && kart.category !== 'hover';
+
+  const steerInput = (input.left ? 1 : 0) - (input.right ? 1 : 0);
+
+  // Bullet Bill autopilot rocket follows track centerline smoothly at high speed
+  if (kart.bulletTimer > 0) {
+    const ahead = sampleTrackAtT(samples, nearest.t + 0.025);
+    const desiredHeading = Math.atan2(-(ahead.x - kart.x), -(ahead.z - kart.z));
+    const diff = normalizeAngleDiff(desiredHeading - kart.heading);
+    kart.heading += diff * Math.min(1, dt * 8.5);
+    kart.speed = dampScalar(kart.speed, computeBaseTopSpeedFromStats(kart.stats, engineClass, kart.coins) + 28, 7.5, dt);
+    kart.lateralSpeed = 0;
+    kart.drifting = false;
+    kart.spinoutTimer = 0;
+    kart.freezeTimer = 0;
+    kart.slowMalusTimer = 0;
+    kart.y = dampScalar(kart.y, nearest.sample.y + 0.55, 14, dt);
+    kart.grounded = true;
+    kart.invulnTimer = Math.max(kart.invulnTimer, 0.25);
+  } else {
+    // Recover spinout / freeze / stall
+    if (kart.spinoutTimer > 0 || kart.freezeTimer > 0) {
+      if (kart.spinoutTimer > 0) {
+        kart.spinoutTimer = Math.max(0, kart.spinoutTimer - dt);
+        kart.heading += dt * 11.5;
+      }
+      kart.speed = dampScalar(kart.speed, 0, kart.freezeTimer > 0 ? 3.0 : 4.2, dt);
+      kart.drifting = false;
+      kart.driftDir = 0;
+      kart.driftCharge = 0;
+      kart.driftTier = 0;
+    }
+
+    // Record last safe spot whenever driving cleanly on asphalt
+    if (kart.onRoad && kart.grounded && kart.distFromCenter < trackHalfW - 1.2 && kart.y >= nearest.sample.y - 0.8) {
+      kart.lastSafeX = kart.x;
+      kart.lastSafeY = nearest.sample.y;
+      kart.lastSafeZ = kart.z;
+      kart.lastSafeHeading = kart.heading;
+      kart.lastSafeT = nearest.t;
+    }
+
+    // Steering & Drift logic (smooth ramp-in, crisp snap-back for fluid button steering)
+    kart.steerAngle = dampScalar(kart.steerAngle, steerInput, steerInput !== 0 ? 12.5 : 18.0, dt);
+    const baseHandle = computeHandlingFromStats(kart.stats);
+
+    if (kart.spinoutTimer <= 0 && kart.freezeTimer <= 0 && kart.stallTimer <= 0) {
+      // Crisp Mario Kart drift-hop when pressing drift/jump while grounded
+      if (input.driftJustPressed && kart.grounded && kart.speed > 10.0 && !kart.drifting && !kart.fallen) {
+        kart.vy = Math.max(kart.vy, 5.4);
+        kart.grounded = false;
+        kart.squashY = 1.15;
+        events.jumped = true;
+      }
+
+      if (kart.grounded && input.drift && kart.speed > 13.0 && !kart.drifting && steerInput !== 0) {
+        kart.drifting = true;
+        kart.driftDir = steerInput > 0 ? 1 : -1;
+        kart.driftCharge = 0;
+        kart.driftTier = 0;
+        events.driftStarted = true;
+      }
+
+      if (kart.drifting) {
+        const stillDrifting = input.drift && kart.speed > 7.0 && kart.grounded;
+        if (stillDrifting) {
+          const inwardBonus = steerInput === kart.driftDir ? 1.48 : steerInput === 0 ? 0.94 : 0.45;
+          const chargeRate = computeDriftRateFromStats(kart.stats);
+          kart.driftCharge += dt * inwardBonus * chargeRate;
+          kart.driftTier = getDriftTier(kart.driftCharge);
+
+          const arcRate =
+            kart.driftDir *
+            (0.95 +
+              (kart.steerAngle * kart.driftDir > 0.2
+                ? 0.72 * Math.abs(kart.steerAngle)
+                : kart.steerAngle * kart.driftDir < -0.2
+                ? -0.58 * Math.abs(kart.steerAngle)
+                : 0));
+          kart.heading += arcRate * baseHandle * 0.78 * dt;
+          kart.visualSteer = dampScalar(kart.visualSteer, kart.driftDir * 0.55 + kart.steerAngle * 0.25, 11, dt);
+        } else {
+          if (kart.driftTier > 0) {
+            const boost = getDriftReleaseBoost(kart.driftTier);
+            kart.boostTimer = Math.max(kart.boostTimer, boost.duration);
+            kart.boostStrength = Math.max(kart.boostStrength, boost.strength);
+            events.boosted = true;
+            events.boostTier = kart.driftTier;
+            if (kart.driftTier === 3) kart.ultraDriftsCount += 1;
+          }
+          kart.drifting = false;
+          kart.driftDir = 0;
+          kart.driftCharge = 0;
+          kart.driftTier = 0;
+        }
+      } else {
+        const speedFactor = Math.min(1, Math.abs(kart.speed) / 14);
+        const revSign = kart.speed < -0.5 ? -1 : 1;
+        const gripTurn = kart.onIce ? 0.72 : kart.smokeMalusTimer > 0 ? 0.8 : 1.0;
+        kart.heading += kart.steerAngle * baseHandle * speedFactor * revSign * gripTurn * dt;
+        kart.visualSteer = dampScalar(kart.visualSteer, kart.steerAngle * 0.44, 14, dt);
+      }
+
+      // Smart Steering (Aide au braquage): gently guides kart inward near road edges
+      if (smartSteering && kart.distFromCenter > trackHalfW * 0.62 && kart.speed > 6 && !kart.fallen) {
+        const ahead = sampleTrackAtT(samples, nearest.t + 0.02);
+        const safeHeading = Math.atan2(-(ahead.x - kart.x), -(ahead.z - kart.z));
+        const edgeRatio = Math.min(1, (kart.distFromCenter - trackHalfW * 0.62) / (trackHalfW * 0.45));
+        const steerDiff = normalizeAngleDiff(safeHeading - kart.heading);
+        kart.heading += steerDiff * edgeRatio * 4.4 * dt;
+      }
+
+      // Mid-air trick boost with 360 flip animation
+      if (!kart.grounded && !kart.trickDoneInAir && input.driftJustPressed && kart.vy > -7) {
+        kart.trickDoneInAir = true;
+        kart.trickAnimTimer = 0.52;
+        kart.boostTimer = Math.max(kart.boostTimer, 1.05);
+        kart.boostStrength = Math.max(kart.boostStrength, 11.8);
+        events.trick = true;
+        events.boosted = true;
+        events.boostTier = 1;
+      }
+
+      // Top speed & Acceleration incorporating vehicle+character stats, 20-coin cap, star, shrink, mud, malus, boost
+      let topSpeed = computeBaseTopSpeedFromStats(kart.stats, engineClass, kart.coins);
+      const accel = computeAccelerationFromStats(kart.stats, engineClass);
+      const invincible = kart.starTimer > 0;
+
+      if (!invincible && !kart.onRoad && kart.boostTimer <= 0 && kart.grounded) {
+        const offroadStatBonus = (kart.stats.offroad - 5) * 0.048;
+        const drag = Math.min(0.96, Math.max(0.45, circuit.offroadDrag + offroadStatBonus));
+        topSpeed *= kart.category === 'hover' ? 0.96 : drag;
+      }
+      if (!invincible && kart.onMud && kart.boostTimer <= 0) {
+        topSpeed *= Math.min(0.92, 0.56 + kart.stats.offroad * 0.032);
+      }
+      if (!invincible && kart.slowMalusTimer > 0) {
+        topSpeed *= 0.62;
+      }
+      if (!invincible && kart.shrinkTimer > 0) {
+        topSpeed *= 0.72;
+      }
+      if (invincible) {
+        topSpeed += 12.0;
+      }
+      if (kart.slipstreamCharge > 0.65) {
+        topSpeed += 6.2;
+      }
+      if (kart.boostTimer > 0) {
+        kart.boostTimer = Math.max(0, kart.boostTimer - dt);
+        topSpeed += kart.boostStrength;
+      } else {
+        kart.boostStrength = 0;
+      }
+
+      if (input.throttle) {
+        const effAccel = kart.boostTimer > 0 || invincible ? accel * 2.1 : kart.onIce ? accel * 0.78 : accel;
+        if (kart.speed < topSpeed) {
+          kart.speed = Math.min(topSpeed, kart.speed + effAccel * dt);
+        } else {
+          kart.speed = dampScalar(kart.speed, topSpeed, 3.2, dt);
+        }
+      } else if (input.brake) {
+        if (kart.speed > 1.0) {
+          kart.speed = Math.max(0, kart.speed - accel * 1.8 * dt);
+        } else {
+          kart.speed = Math.max(-13, kart.speed - accel * 0.68 * dt);
+        }
+      } else {
+        kart.speed = dampScalar(kart.speed, 0, kart.onIce ? 1.1 : 2.8, dt);
+      }
+    } else if (kart.stallTimer > 0) {
+      kart.speed = dampScalar(kart.speed, 0, 5.0, dt);
+    }
+  }
+
+  // Velocity integration
+  const fx = -Math.sin(kart.heading);
+  const fz = -Math.cos(kart.heading);
+  const rx = -fz;
+  const rz = fx;
+  const targetLat = kart.drifting ? -kart.driftDir * kart.speed * 0.16 : 0;
+  kart.lateralSpeed = dampScalar(kart.lateralSpeed, targetLat, kart.onIce ? 2.4 : 8.5, dt);
+
+  kart.x += (fx * kart.speed + rx * kart.lateralSpeed) * dt;
+  kart.z += (fz * kart.speed + rz * kart.lateralSpeed) * dt;
+
+  // Guardrail / Drop-off Edge Physics
+  const afterNear = findNearestTrackSample(samples, kart.x, kart.z, nearest.index);
+  const barrierLimit = trackHalfW + 1.9;
+  const fallLimit = trackHalfW + 5.8;
+
+  // If kart clips outside elevated edge past soft kerb/shoulder:
+  // Either bounce gently off guardrail (when staying upright on flat road) OR tumble down off the side!
+  const isElevatedDrop = afterNear.sample.y > 4.5 && (circuit.biome === 'coast' || circuit.biome === 'volcano' || circuit.biome === 'canyon' || circuit.biome === 'alpine');
+  if (!isElevatedDrop && afterNear.distXZ > barrierLimit + 2.8) {
+    // Guardrail bounce reflection
+    const sign = afterNear.signedLateral >= 0 ? 1 : -1;
+    const wallDist = barrierLimit + 2.6;
+    kart.x = afterNear.sample.x + afterNear.sample.rx * sign * wallDist;
+    kart.z = afterNear.sample.z + afterNear.sample.rz * sign * wallDist;
+    // Reflect heading back parallel to road tangent
+    const tangentHeading = computeTrackHeading(afterNear.sample);
+    const diff = normalizeAngleDiff(tangentHeading - kart.heading);
+    kart.heading += diff * 0.35;
+    if (Math.abs(kart.speed) > 10) {
+      events.wallHit = Math.min(1, Math.abs(kart.speed) / 36);
+      kart.speed *= 0.82;
+    }
+  } else if (isElevatedDrop && afterNear.distXZ > fallLimit && kart.y <= afterNear.sample.y + 1.2) {
+    // Kart slipped off elevated shoulder side — falls with gravity until auto-recovered!
+    if (!kart.fallen) {
+      kart.fallen = true;
+      kart.grounded = false;
+      events.fellOffTrack = true;
+    }
+  }
+
+  // Vertical elevation, jumps, falling & auto-recovery
+  const onRoadAfter = afterNear.distXZ <= trackHalfW + 1.0;
+  const groundY = kart.fallen
+    ? -8.0 // falls down the cliff/water/lava until auto-recovery threshold triggers!
+    : onRoadAfter
+    ? afterNear.sample.y
+    : afterNear.sample.y - 0.14;
+
+  // Jump ramp detection
+  if (kart.grounded && kart.speed > 14 && !kart.fallen) {
+    for (const rt of circuit.rampTs) {
+      const rampSample = sampleTrackAtT(samples, rt);
+      if (Math.hypot(kart.x - rampSample.x, kart.z - rampSample.z) < 5.2 && raceTime - kart.lastPadHitTime > 0.7) {
+        kart.vy = 11.2 + Math.min(5.5, kart.speed * 0.12);
+        kart.grounded = false;
+        kart.trickDoneInAir = false;
+        kart.lastPadHitTime = raceTime;
+        events.jumped = true;
+      }
+    }
+  }
+
+  if (!kart.grounded) {
+    kart.vy -= 26.5 * dt;
+    kart.y += kart.vy * dt;
+    if (kart.y <= groundY) {
+      if (kart.fallen) {
+        recoverKartToTrack(kart, samples);
+        events.recovered = true;
+      } else {
+        kart.y = groundY;
+        if (kart.vy < -5) {
+          kart.squashY = 0.76;
+          events.landed = true;
+        }
+        kart.vy = 0;
+        kart.grounded = true;
+        kart.trickDoneInAir = false;
+      }
+    }
+  } else {
+    kart.y = dampScalar(kart.y, groundY, 22, dt);
+    kart.vy = 0;
+  }
+
+  // Safety auto-recovery if kart drops too far below track or wanders way off bounds
+  if (kart.y < afterNear.sample.y - 5.5 || afterNear.distXZ > trackHalfW + 18) {
+    recoverKartToTrack(kart, samples);
+    events.recovered = true;
+  }
+
+  // Track obstacle collisions (barrels, boulders, cones)
+  for (const obs of circuit.obstacles) {
+    const os = sampleTrackAtT(samples, obs.t);
+    const ox = os.x + os.rx * obs.lateralOffset;
+    const oz = os.z + os.rz * obs.lateralOffset;
+    const radius = obs.kind === 'boulder' ? 2.1 : obs.kind === 'barrel' ? 1.55 : 1.1;
+    const dx = kart.x - ox;
+    const dz = kart.z - oz;
+    const d = Math.hypot(dx, dz);
+    if (d < radius + 1.0 && Math.abs(kart.y - os.y) < 2.2) {
+      if (kart.shieldTimer > 0) {
+        // Shield plows right through!
+        continue;
+      }
+      const nx = d > 0.01 ? dx / d : os.rx;
+      const nz = d > 0.01 ? dz / d : os.rz;
+      kart.x = ox + nx * (radius + 1.15);
+      kart.z = oz + nz * (radius + 1.15);
+      if (obs.kind === 'cone') {
+        kart.speed *= 0.92;
+      } else {
+        kart.speed *= 0.62;
+        events.wallHit = Math.max(events.wallHit, 0.75);
+        if (obs.kind === 'boulder' && kart.stats.weight < 8) {
+          kart.spinoutTimer = Math.max(kart.spinoutTimer, 0.65);
+        }
+      }
+    }
+  }
+
+  // Boost pads
+  for (const bt of circuit.boostTs) {
+    const bp = sampleTrackAtT(samples, bt);
+    if (Math.hypot(kart.x - bp.x, kart.z - bp.z) < 4.8 && kart.boostTimer < 0.35 && raceTime - kart.lastPadHitTime > 0.45) {
+      kart.boostTimer = 1.55;
+      kart.boostStrength = 15.2;
+      kart.lastPadHitTime = raceTime;
+      events.boosted = true;
+      events.boostTier = 2;
+    }
+  }
+
+  // Visual pitch, roll, wheel spin & squash recovery (motos lean much deeper into turns!)
+  const leanMult = kart.category === 'moto' ? 2.6 : 1.0;
+  const targetPitch = kart.grounded
+    ? afterNear.sample.ty * Math.max(0, Math.min(1, kart.speed / 28)) * 0.7
+    : Math.max(-0.4, Math.min(0.45, kart.vy * 0.035));
+  const targetRoll = kart.drifting
+    ? kart.driftDir * 0.14 * leanMult
+    : steerInput * Math.min(1, kart.speed / 28) * 0.09 * leanMult + afterNear.sample.bank * 0.65;
+  kart.pitch = dampScalar(kart.pitch, targetPitch, 10, dt);
+  kart.roll = dampScalar(kart.roll, targetRoll, 10, dt);
+  kart.wheelSpin += kart.speed * dt * 2.2;
+  kart.squashY = dampScalar(kart.squashY, 1, 14, dt);
+
+  // Wrong-way detection
+  const forwardDot = fx * afterNear.sample.tx + fz * afterNear.sample.tz;
+  kart.wrongWay = kart.speed > 4 && forwardDot < -0.35;
+  events.wrongWay = kart.wrongWay;
+
+  // Checkpoint & Lap progression
+  const q = Math.floor(afterNear.t * 4);
+  if (q === (kart.checkpoint + 1) % 4) {
+    kart.checkpoint = q;
+    if (q === 0) {
+      const lapDuration = raceTime - kart.lapStartTime;
+      if (lapDuration > 8) {
+        kart.bestLapSec =
+          kart.bestLapSec === null ? lapDuration : Math.min(kart.bestLapSec, lapDuration);
+      }
+      kart.lapStartTime = raceTime;
+      kart.lap += 1;
+      events.lapCompleted = true;
+      if (kart.lap > totalLaps && kart.finishedAt === null) {
+        kart.finishedAt = raceTime;
+        events.finished = true;
+      }
+    }
+  }
+
+  const effectiveT = kart.checkpoint === 0 && afterNear.t > 0.85 ? afterNear.t - 1 : afterNear.t;
+  kart.progress = (kart.lap - 1) + effectiveT;
+
+  return events;
+}
+
+export function buildAiControlInput(
+  kart: KartPhysicsState,
+  samples: TrackSample[],
+  engineClass: EngineClass,
+  rubberBandOffset: number,
+  dt: number
+): ControlInput {
+  const cls = ENGINE_CLASSES[engineClass];
+  kart.aiLaneTimer -= dt;
+  if (kart.aiLaneTimer <= 0) {
+    kart.aiLaneTimer = 2.0 + Math.random() * 2.5;
+    kart.laneOffset = (Math.random() - 0.5) * 7.2;
+  }
+
+  const lookAhead = kart.personality === 'line' ? 0.03 : 0.025;
+  const targetSample = sampleTrackAtT(samples, kart.trackT + lookAhead);
+  const farSample = sampleTrackAtT(samples, kart.trackT + 0.055);
+
+  const tx = targetSample.x + targetSample.rx * kart.laneOffset;
+  const tz = targetSample.z + targetSample.rz * kart.laneOffset;
+  const desiredHeading = Math.atan2(-(tx - kart.x), -(tz - kart.z));
+  const diff = normalizeAngleDiff(desiredHeading - kart.heading);
+
+  const sharpCorner =
+    Math.abs(normalizeAngleDiff(computeTrackHeading(farSample) - computeTrackHeading(targetSample))) > 0.42;
+  const shouldDrift = kart.personality === 'drift' && sharpCorner && kart.speed > 21;
+  const throttle = rubberBandOffset > -0.25 || kart.speed < 29 * cls.aiSkill;
+
+  let itemJustPressed = false;
+  if (kart.item && kart.itemRouletteTimer <= 0) {
+    kart.aiItemDelay -= dt;
+    if (kart.aiItemDelay <= 0) {
+      itemJustPressed = true;
+      kart.aiItemDelay = 1.6 + Math.random() * 2.0;
+    }
+  }
+
+  return {
+    throttle,
+    brake: false,
+    left: diff > 0.055,
+    right: diff < -0.055,
+    drift: shouldDrift,
+    useItem: itemJustPressed,
+    itemJustPressed,
+    driftJustPressed: false,
+  };
+}
+
+/**
+ * Mass-weighted elastic kart-to-kart collisions!
+ * Heavy Quad/Buggy/Rex pushes light Moto/Lina further away on impact.
+ */
+export function resolveKartCollisions(karts: KartPhysicsState[]): { a: number; b: number; strength: number }[] {
+  const hits: { a: number; b: number; strength: number }[] = [];
+  const minDist = 2.4;
+  for (let i = 0; i < karts.length; i++) {
+    for (let j = i + 1; j < karts.length; j++) {
+      const a = karts[i];
+      const b = karts[j];
+      if (Math.abs(a.y - b.y) > 2.4) continue;
+      const dx = b.x - a.x;
+      const dz = b.z - a.z;
+      const dist = Math.hypot(dx, dz);
+      if (dist > 0.001 && dist < minDist) {
+        const massA = Math.max(1, a.stats.weight);
+        const massB = Math.max(1, b.stats.weight);
+        const totalMass = massA + massB;
+        const pushA = massB / totalMass; // lighter kart gets pushed more!
+        const pushB = massA / totalMass;
+
+        const overlap = minDist - dist;
+        const nx = dx / dist;
+        const nz = dz / dist;
+        a.x -= nx * overlap * pushA * 1.15;
+        a.z -= nz * overlap * pushA * 1.15;
+        b.x += nx * overlap * pushB * 1.15;
+        b.z += nz * overlap * pushB * 1.15;
+
+        // Slight lateral speed damping on hard bump
+        const speedDiff = Math.abs(a.speed - b.speed) + 4;
+        const strength = Math.min(1, speedDiff / 24);
+        if (strength > 0.5) {
+          a.speed *= 1 - pushA * 0.14;
+          b.speed *= 1 - pushB * 0.14;
+        }
+
+        // Shield / Star / Bullet Bill knocks rival into spinout
+        const aInvinc = a.shieldTimer > 0 || a.starTimer > 0 || a.bulletTimer > 0;
+        const bInvinc = b.shieldTimer > 0 || b.starTimer > 0 || b.bulletTimer > 0;
+        if (aInvinc && !bInvinc && b.spinoutTimer <= 0 && b.invulnTimer <= 0) {
+          b.spinoutTimer = 1.05;
+          b.hitsTakenCount += 1;
+          a.itemsHitCount += 1;
+        } else if (bInvinc && !aInvinc && a.spinoutTimer <= 0 && a.invulnTimer <= 0) {
+          a.spinoutTimer = 1.05;
+          a.hitsTakenCount += 1;
+          b.itemsHitCount += 1;
+        }
+
+        hits.push({ a: i, b: j, strength });
+      }
+    }
+  }
+  return hits;
+}
+
+export function sortKartsByRank(karts: KartPhysicsState[]): KartPhysicsState[] {
+  const sorted = [...karts].sort((a, b) => {
+    if (a.finishedAt !== null && b.finishedAt !== null) return a.finishedAt - b.finishedAt;
+    if (a.finishedAt !== null) return -1;
+    if (b.finishedAt !== null) return 1;
+    return b.progress - a.progress;
+  });
+  sorted.forEach((k, idx) => {
+    k.rank = idx + 1;
+  });
+  return sorted;
+}
+
+export const BATTLE_ARENA_RADIUS = 56;
+
+/**
+ * Free-roaming arcade physics step for Battle Arena mode (Bataille).
+ * Bounds karts inside the circular/octagonal stadium with bounce walls, ramps, jump tricks, and status effects.
+ */
+export function stepKartBattlePhysics(
+  kart: KartPhysicsState,
+  input: ControlInput,
+  engineClass: EngineClass,
+  dt: number
+): StepEvents {
+  const events: StepEvents = {
+    boosted: false,
+    boostTier: 0,
+    jumped: false,
+    landed: false,
+    trick: false,
+    lapCompleted: false,
+    finished: false,
+    driftStarted: false,
+    wrongWay: false,
+    wallHit: 0,
+    fellOffTrack: false,
+    recovered: false,
+  };
+
+  if (kart.recoverTimer > 0) kart.recoverTimer = Math.max(0, kart.recoverTimer - dt);
+  if (kart.invulnTimer > 0) kart.invulnTimer = Math.max(0, kart.invulnTimer - dt);
+  if (kart.magnetTimer > 0) kart.magnetTimer = Math.max(0, kart.magnetTimer - dt);
+  if (kart.shieldTimer > 0) kart.shieldTimer = Math.max(0, kart.shieldTimer - dt);
+  if (kart.starTimer > 0) kart.starTimer = Math.max(0, kart.starTimer - dt);
+  if (kart.bulletTimer > 0) kart.bulletTimer = Math.max(0, kart.bulletTimer - dt);
+  if (kart.freezeTimer > 0) kart.freezeTimer = Math.max(0, kart.freezeTimer - dt);
+  if (kart.shrinkTimer > 0) kart.shrinkTimer = Math.max(0, kart.shrinkTimer - dt);
+  if (kart.trickAnimTimer > 0) kart.trickAnimTimer = Math.max(0, kart.trickAnimTimer - dt);
+  if (kart.itemRouletteTimer > 0) kart.itemRouletteTimer = Math.max(0, kart.itemRouletteTimer - dt);
+  if (kart.slowMalusTimer > 0) kart.slowMalusTimer = Math.max(0, kart.slowMalusTimer - dt);
+
+  if (kart.freezeTimer <= 0 && kart.shrinkTimer <= 0 && kart.slowMalusTimer <= 0) {
+    kart.activeMalusLabel = null;
+  }
+
+  if (kart.spinoutTimer > 0 || kart.freezeTimer > 0) {
+    if (kart.spinoutTimer > 0) {
+      kart.spinoutTimer = Math.max(0, kart.spinoutTimer - dt);
+      kart.heading += dt * 11.5;
+    }
+    kart.speed = dampScalar(kart.speed, 0, 4.0, dt);
+    kart.drifting = false;
+  } else {
+    const steerInput = (input.left ? 1 : 0) - (input.right ? 1 : 0);
+    kart.steerAngle = dampScalar(kart.steerAngle, steerInput, steerInput !== 0 ? 12.5 : 18.0, dt);
+    const baseHandle = computeHandlingFromStats(kart.stats) * 1.15;
+
+    if (input.driftJustPressed && kart.grounded && kart.speed > 8) {
+      kart.vy = Math.max(kart.vy, 5.4);
+      kart.grounded = false;
+      kart.squashY = 1.15;
+      events.jumped = true;
+    }
+
+    if (kart.grounded && input.drift && kart.speed > 12 && !kart.drifting && steerInput !== 0) {
+      kart.drifting = true;
+      kart.driftDir = steerInput > 0 ? 1 : -1;
+      kart.driftCharge = 0;
+      kart.driftTier = 0;
+      events.driftStarted = true;
+    }
+
+    if (kart.drifting) {
+      if (input.drift && kart.speed > 6 && kart.grounded) {
+        kart.driftCharge += dt * (steerInput === kart.driftDir ? 1.5 : 0.9);
+        kart.driftTier = getDriftTier(kart.driftCharge);
+        kart.heading += kart.driftDir * (1.05 + Math.abs(kart.steerAngle) * 0.55) * baseHandle * 0.72 * dt;
+        kart.visualSteer = dampScalar(kart.visualSteer, kart.driftDir * 0.55, 11, dt);
+      } else {
+        if (kart.driftTier > 0) {
+          const b = getDriftReleaseBoost(kart.driftTier);
+          kart.boostTimer = Math.max(kart.boostTimer, b.duration);
+          kart.boostStrength = Math.max(kart.boostStrength, b.strength);
+          events.boosted = true;
+          events.boostTier = kart.driftTier;
+        }
+        kart.drifting = false;
+        kart.driftDir = 0;
+        kart.driftCharge = 0;
+        kart.driftTier = 0;
+      }
+    } else {
+      const speedFactor = Math.min(1, Math.abs(kart.speed) / 10);
+      const revSign = kart.speed < -0.5 ? -1 : 1;
+      kart.heading += kart.steerAngle * baseHandle * speedFactor * revSign * dt;
+      kart.visualSteer = dampScalar(kart.visualSteer, kart.steerAngle * 0.45, 14, dt);
+    }
+
+    let topSpeed = computeBaseTopSpeedFromStats(kart.stats, engineClass, kart.coins) * 0.9;
+    const accel = computeAccelerationFromStats(kart.stats, engineClass) * 1.15;
+    if (kart.starTimer > 0) topSpeed += 12;
+    if (kart.shrinkTimer > 0) topSpeed *= 0.72;
+    if (kart.boostTimer > 0) {
+      kart.boostTimer = Math.max(0, kart.boostTimer - dt);
+      topSpeed += kart.boostStrength;
+    } else {
+      kart.boostStrength = 0;
+    }
+
+    if (input.throttle) {
+      kart.speed = kart.speed < topSpeed ? Math.min(topSpeed, kart.speed + accel * dt) : dampScalar(kart.speed, topSpeed, 3.2, dt);
+    } else if (input.brake) {
+      kart.speed = kart.speed > 1 ? Math.max(0, kart.speed - accel * 1.9 * dt) : Math.max(-14, kart.speed - accel * 0.8 * dt);
+    } else {
+      kart.speed = dampScalar(kart.speed, 0, 3.4, dt);
+    }
+  }
+
+  const fx = -Math.sin(kart.heading);
+  const fz = -Math.cos(kart.heading);
+  kart.x += fx * kart.speed * dt;
+  kart.z += fz * kart.speed * dt;
+
+  // Arena circular perimeter bounce
+  const r = Math.hypot(kart.x, kart.z);
+  const maxR = BATTLE_ARENA_RADIUS - 2.2;
+  if (r > maxR) {
+    const nx = kart.x / r;
+    const nz = kart.z / r;
+    kart.x = nx * maxR;
+    kart.z = nz * maxR;
+    const dot = fx * -nx + fz * -nz;
+    if (dot < 0) {
+      const rfx = fx - 2 * dot * -nx;
+      const rfz = fz - 2 * dot * -nz;
+      kart.heading = Math.atan2(-rfx, -rfz);
+      kart.speed *= 0.72;
+      events.wallHit = 0.6;
+    }
+  }
+
+  if (!kart.grounded) {
+    kart.vy -= 26.5 * dt;
+    kart.y += kart.vy * dt;
+    if (kart.y <= 0) {
+      kart.y = 0;
+      if (kart.vy < -5) {
+        kart.squashY = 0.78;
+        events.landed = true;
+      }
+      kart.vy = 0;
+      kart.grounded = true;
+      kart.trickDoneInAir = false;
+    }
+  } else {
+    kart.y = dampScalar(kart.y, 0, 22, dt);
+  }
+
+  kart.wheelSpin += kart.speed * dt * 2.2;
+  kart.squashY = dampScalar(kart.squashY, 1, 14, dt);
+  kart.pitch = dampScalar(kart.pitch, kart.grounded ? 0 : Math.max(-0.38, Math.min(0.42, kart.vy * 0.03)), 10, dt);
+  kart.roll = dampScalar(kart.roll, kart.drifting ? kart.driftDir * 0.14 : kart.steerAngle * 0.08, 10, dt);
+  return events;
+}
+
+export function sortKartsForBattle(karts: KartPhysicsState[], variant: BattleVariant): KartPhysicsState[] {
+  const sorted = [...karts].sort((a, b) => {
+    if (variant === 'balloon') {
+      if (b.battleBalloons !== a.battleBalloons) return b.battleBalloons - a.battleBalloons;
+      return b.battleScore - a.battleScore;
+    }
+    if (variant === 'coins') {
+      return b.coins - a.coins;
+    }
+    if (variant === 'shine') {
+      return b.shineHoldSec - a.shineHoldSec;
+    }
+    return b.battleScore - a.battleScore;
+  });
+  sorted.forEach((k, idx) => {
+    k.rank = idx + 1;
+  });
+  return sorted;
+}

@@ -1,0 +1,3 @@
+// Ajoutez cette ligne dans android/app/build.gradle à l'intérieur du bloc dependencies { ... }
+
+implementation "com.google.android.gms:play-services-nearby:19.3.0"
