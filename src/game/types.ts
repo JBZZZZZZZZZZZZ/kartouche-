@@ -400,4 +400,6 @@ export interface MinimapRacer {
   color: string;
   isLocal: boolean;
   isPrimary: boolean;
+  isHuman?: boolean;
+  humanLabel?: string;
 }

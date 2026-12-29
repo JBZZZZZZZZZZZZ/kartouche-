@@ -1,4 +1,4 @@
-import type { BattleVariant, EngineClass, GameMode, ItemType, MultiDeviceConfig } from './types';
+import type { BattleVariant, CupId, EngineClass, GameMode, ItemType, MultiDeviceConfig, PlayerConfig } from './types';
 
 export type LocalSyncTransportKind = 'native-nearby' | 'offline-only';
 
@@ -38,10 +38,13 @@ export interface LobbySyncPacket {
   seq: number;
   mode: GameMode;
   battleVariant?: BattleVariant;
+  selectedCupId?: CupId;
   circuitId: string;
   engineClass: EngineClass;
   lapsCount: number;
   multiDevice: MultiDeviceConfig;
+  players?: PlayerConfig[];
+  peerDeviceMap?: Record<string, number>;
 }
 
 export interface HelloSyncPacket {
@@ -65,12 +68,17 @@ export interface RaceStartSyncPacket {
   roomCode: string;
   senderId: string;
   seq: number;
+  raceId?: string;
   circuitId: string;
+  selectedCupId?: CupId;
   mode: GameMode;
   battleVariant?: BattleVariant;
   engineClass: EngineClass;
   lapsCount: number;
   startAtEpochMs: number;
+  multiDevice?: MultiDeviceConfig;
+  players?: PlayerConfig[];
+  peerDeviceMap?: Record<string, number>;
 }
 
 export interface ItemEventSyncPacket {
@@ -114,6 +122,7 @@ export interface LocalSyncSnapshot {
   roomCode: string;
   peers: LocalPeerInfo[];
   connected: boolean;
+  statusText: string | null;
   lastError: string | null;
 }
 
@@ -133,6 +142,8 @@ declare global {
 
 export const NATIVE_PACKET_EVENT = 'kartouche:native-packet';
 export const NATIVE_CONNECTED_EVENT = 'kartouche:native-connected';
+export const NATIVE_DISCONNECTED_EVENT = 'kartouche:native-disconnected';
+export const NATIVE_STATUS_EVENT = 'kartouche:native-status';
 export const NATIVE_ERROR_EVENT = 'kartouche:native-error';
 
 const VALID_PACKET_TYPES = new Set<LocalSyncPacket['type']>([
@@ -203,7 +214,7 @@ export function encodeSyncPacket(packet: LocalSyncPacket): string {
  * Returns null for malformed, oversized, or wrong-room payloads.
  */
 export function parseSyncPacket(raw: string, expectedRoomCode?: string): LocalSyncPacket | null {
-  if (typeof raw !== 'string' || raw.length === 0 || raw.length > 8192) return null;
+  if (typeof raw !== 'string' || raw.length === 0 || raw.length > 16384) return null;
   let data: unknown;
   try {
     data = JSON.parse(raw);
@@ -293,6 +304,7 @@ export class LocalPeerSessionState {
   private seq = 0;
   private peers = new Map<string, LocalPeerInfo>();
   private seenEvents = new Set<string>();
+  private seenRaceIds = new Set<string>();
   private lastSendAtBySlot = new Map<string, number>();
 
   constructor(localPeerId: string, roomCode: string) {
@@ -343,6 +355,17 @@ export class LocalPeerSessionState {
       }
     }
 
+    if (packet.type === 'race:start' && packet.raceId) {
+      if (this.seenRaceIds.has(packet.raceId)) {
+        return { accepted: false, duplicateEvent: true };
+      }
+      this.seenRaceIds.add(packet.raceId);
+      if (this.seenRaceIds.size > 32) {
+        const oldest = this.seenRaceIds.values().next().value;
+        if (oldest) this.seenRaceIds.delete(oldest);
+      }
+    }
+
     const existing = this.peers.get(packet.senderId);
     if (existing) {
       existing.lastSeenMs = nowMs;
@@ -372,11 +395,16 @@ export class LocalSyncClient {
   private session: LocalPeerSessionState;
   private role: LocalSyncRole = 'idle';
   private nativeProtocol: KartoucheNativeBridge['transport'] | null = null;
+  private statusText: string | null = null;
   private lastError: string | null = null;
   private lastDisplayName = 'Joueur';
   private lastDeviceIndex = 0;
+  private heartbeatId: number | null = null;
+  private retryTimers: number[] = [];
   private windowHandler: ((e: Event) => void) | null = null;
   private connectedHandler: (() => void) | null = null;
+  private disconnectedHandler: (() => void) | null = null;
+  private statusHandler: ((e: Event) => void) | null = null;
   private errorHandler: ((e: Event) => void) | null = null;
 
   constructor(roomCode: string, localPeerId?: string) {
@@ -390,10 +418,15 @@ export class LocalSyncClient {
         const detail = (e as CustomEvent<string>).detail;
         const parsed = parseSyncPacket(detail, this.session.roomCode);
         if (!parsed) return;
+        const prevCount = this.session.getPeers().length;
         const res = this.session.applyPacket(parsed, Date.now());
         if (!res.accepted) return;
         this.listeners.forEach((fn) => fn(parsed));
-        if (parsed.type === 'peer:hello' || parsed.type === 'peer:leave') {
+        if (
+          parsed.type === 'peer:hello' ||
+          parsed.type === 'peer:leave' ||
+          this.session.getPeers().length !== prevCount
+        ) {
           this.emitSnapshot();
         }
       };
@@ -401,8 +434,23 @@ export class LocalSyncClient {
         this.lastError = null;
         if (this.role !== 'idle') {
           this.sendHello();
+          const t = window.setTimeout(() => {
+            if (this.role !== 'idle') this.sendHello();
+          }, 350);
+          this.retryTimers.push(t);
         }
         this.emitSnapshot();
+      };
+      this.disconnectedHandler = () => {
+        this.session.pruneStalePeers(Date.now() + 10000, 1);
+        this.emitSnapshot();
+      };
+      this.statusHandler = (e: Event) => {
+        const detail = (e as CustomEvent<string>).detail;
+        if (typeof detail === 'string' && detail.trim()) {
+          this.statusText = detail.trim();
+          this.emitSnapshot();
+        }
       };
       this.errorHandler = (e: Event) => {
         const detail = (e as CustomEvent<string>).detail;
@@ -411,6 +459,8 @@ export class LocalSyncClient {
       };
       window.addEventListener(NATIVE_PACKET_EVENT, this.windowHandler);
       window.addEventListener(NATIVE_CONNECTED_EVENT, this.connectedHandler);
+      window.addEventListener(NATIVE_DISCONNECTED_EVENT, this.disconnectedHandler);
+      window.addEventListener(NATIVE_STATUS_EVENT, this.statusHandler);
       window.addEventListener(NATIVE_ERROR_EVENT, this.errorHandler);
     }
   }
@@ -427,6 +477,14 @@ export class LocalSyncClient {
     return this.session.nextSeq();
   }
 
+  setLocalIdentity(displayName: string, deviceIndex: number): void {
+    this.lastDisplayName = displayName.slice(0, 24) || 'Joueur';
+    this.lastDeviceIndex = deviceIndex;
+    if (this.bridge && this.role !== 'idle') {
+      this.sendHello();
+    }
+  }
+
   getSnapshot(): LocalSyncSnapshot {
     const peers = this.session.getPeers();
     return {
@@ -436,6 +494,7 @@ export class LocalSyncClient {
       roomCode: this.session.roomCode,
       peers,
       connected: Boolean(this.bridge && this.role !== 'idle'),
+      statusText: this.statusText,
       lastError: this.lastError,
     };
   }
@@ -457,14 +516,39 @@ export class LocalSyncClient {
     return () => this.stateListeners.delete(fn);
   }
 
+  private startHeartbeat(): void {
+    if (typeof window === 'undefined') return;
+    this.stopHeartbeat();
+    this.heartbeatId = window.setInterval(() => {
+      if (this.role === 'idle' || !this.bridge) return;
+      this.sendHello();
+    }, 2000);
+  }
+
+  private stopHeartbeat(): void {
+    if (this.heartbeatId !== null && typeof window !== 'undefined') {
+      window.clearInterval(this.heartbeatId);
+      this.heartbeatId = null;
+    }
+  }
+
+  private clearRetries(): void {
+    if (typeof window !== 'undefined') {
+      this.retryTimers.forEach((id) => window.clearTimeout(id));
+    }
+    this.retryTimers = [];
+  }
+
   async host(displayName: string, deviceIndex = 0): Promise<boolean> {
     if (!this.bridge) return false;
     this.lastError = null;
+    this.statusText = 'Ouverture du salon local…';
     this.lastDisplayName = displayName.slice(0, 24);
     this.lastDeviceIndex = deviceIndex;
     await this.bridge.startHost(this.session.roomCode, this.lastDisplayName);
     this.role = 'host';
     this.sendHello();
+    this.startHeartbeat();
     this.emitSnapshot();
     return true;
   }
@@ -472,11 +556,13 @@ export class LocalSyncClient {
   async join(displayName: string, deviceIndex = 1): Promise<boolean> {
     if (!this.bridge) return false;
     this.lastError = null;
+    this.statusText = 'Recherche de l’hôte…';
     this.lastDisplayName = displayName.slice(0, 24);
     this.lastDeviceIndex = deviceIndex;
     await this.bridge.startJoin(this.session.roomCode, this.lastDisplayName);
     this.role = 'guest';
     this.sendHello();
+    this.startHeartbeat();
     this.emitSnapshot();
     return true;
   }
@@ -496,7 +582,7 @@ export class LocalSyncClient {
     if (!this.bridge || this.role === 'idle') return false;
     if (
       packet.type === 'kart:state' &&
-      !this.session.canSendState(Date.now(), 50, String(packet.playerSlot))
+      !this.session.canSendState(Date.now(), 66, String(packet.playerSlot))
     ) {
       return false;
     }
@@ -504,7 +590,26 @@ export class LocalSyncClient {
     return true;
   }
 
+  sendReliable(packet: LocalSyncPacket, repeats = 3, gapMs = 160): boolean {
+    if (!this.bridge || this.role === 'idle') return false;
+    const serialized = encodeSyncPacket(packet);
+    this.bridge.send(serialized);
+    if (typeof window !== 'undefined') {
+      for (let i = 1; i < repeats; i++) {
+        const t = window.setTimeout(() => {
+          if (this.bridge && this.role !== 'idle') {
+            this.bridge.send(serialized);
+          }
+        }, gapMs * i);
+        this.retryTimers.push(t);
+      }
+    }
+    return true;
+  }
+
   async disconnect(): Promise<void> {
+    this.stopHeartbeat();
+    this.clearRetries();
     if (this.bridge && this.role !== 'idle') {
       this.bridge.send(
         encodeSyncPacket({
@@ -517,12 +622,15 @@ export class LocalSyncClient {
       await this.bridge.disconnect();
     }
     this.role = 'idle';
+    this.statusText = null;
     this.lastError = null;
     this.session = new LocalPeerSessionState(this.session.localPeerId, this.session.roomCode);
     this.emitSnapshot();
   }
 
   dispose(): void {
+    this.stopHeartbeat();
+    this.clearRetries();
     if (typeof window !== 'undefined') {
       if (this.windowHandler) {
         window.removeEventListener(NATIVE_PACKET_EVENT, this.windowHandler);
@@ -531,6 +639,14 @@ export class LocalSyncClient {
       if (this.connectedHandler) {
         window.removeEventListener(NATIVE_CONNECTED_EVENT, this.connectedHandler);
         this.connectedHandler = null;
+      }
+      if (this.disconnectedHandler) {
+        window.removeEventListener(NATIVE_DISCONNECTED_EVENT, this.disconnectedHandler);
+        this.disconnectedHandler = null;
+      }
+      if (this.statusHandler) {
+        window.removeEventListener(NATIVE_STATUS_EVENT, this.statusHandler);
+        this.statusHandler = null;
       }
       if (this.errorHandler) {
         window.removeEventListener(NATIVE_ERROR_EVENT, this.errorHandler);

@@ -114,6 +114,17 @@ function formatTime(sec: number): string {
   return `${m}:${String(s).padStart(2, '0')}.${d}`;
 }
 
+function rankColorClass(rank: number): string {
+  if (rank === 1) return 'text-amber-300';
+  if (rank === 2) return 'text-slate-100';
+  if (rank === 3) return 'text-orange-300';
+  return 'text-white';
+}
+
+function rankSuffix(rank: number): string {
+  return rank === 1 ? 'er' : 'e';
+}
+
 export const GameHud: React.FC<GameHudProps> = React.memo(({
   mode,
   huds,
@@ -260,70 +271,171 @@ export const GameHud: React.FC<GameHudProps> = React.memo(({
   };
 
   const renderMinimapBox = (sizeClass: string) => (
-    <div className={`${sizeClass} rounded-xl border border-white/15 bg-[#0b1018]/82 p-1`}>
+    <div className={`${sizeClass} rounded-xl border border-white/20 bg-[#0b1018]/86 p-1`}>
       <svg viewBox="0 0 100 100" className="h-full w-full" aria-label="Mini-carte du circuit">
         <path d={trackPath} fill="none" stroke="rgba(148,163,184,0.35)" strokeWidth="6" strokeLinejoin="round" />
         <path d={trackPath} fill="none" stroke="rgba(248,250,252,0.78)" strokeWidth="2.6" strokeLinejoin="round" />
-        {minimapRacers.map((r) => (
-          <circle
-            key={r.id}
-            cx={r.x}
-            cy={r.y}
-            r={r.isPrimary ? 5.2 : r.isLocal ? 4.6 : 3.4}
-            fill={r.color}
-            stroke={r.isLocal ? '#ffffff' : '#0b1018'}
-            strokeWidth={r.isLocal ? 1.6 : 0.9}
-          />
-        ))}
+        {/* Draw AI first, then remote/local humans on top so players are never hidden */}
+        {[...minimapRacers]
+          .sort((a, b) => Number(Boolean(a.isHuman || a.isLocal)) - Number(Boolean(b.isHuman || b.isLocal)) || Number(a.isPrimary) - Number(b.isPrimary))
+          .map((r) => {
+            const isHuman = Boolean(r.isHuman || r.isLocal);
+            if (isHuman && !r.isPrimary) {
+              // Distinct diamond emblem + yellow ring for real friends (split or Bluetooth)
+              return (
+                <g key={r.id}>
+                  <polygon
+                    points={`${r.x},${r.y - 6.6} ${r.x + 6.6},${r.y} ${r.x},${r.y + 6.6} ${r.x - 6.6},${r.y}`}
+                    fill={r.color}
+                    stroke="#fde047"
+                    strokeWidth="2"
+                    strokeLinejoin="round"
+                  />
+                  {r.humanLabel && (
+                    <text
+                      x={r.x}
+                      y={r.y - 9}
+                      textAnchor="middle"
+                      fontSize="8.5"
+                      fontWeight="800"
+                      fill="#fde047"
+                      stroke="#0b1018"
+                      strokeWidth="2"
+                      paintOrder="stroke"
+                    >
+                      {r.humanLabel}
+                    </text>
+                  )}
+                </g>
+              );
+            }
+            if (r.isPrimary) {
+              return (
+                <g key={r.id}>
+                  <circle cx={r.x} cy={r.y} r="8.2" fill="none" stroke="#fde047" strokeWidth="1.6" strokeOpacity="0.9" />
+                  <circle cx={r.x} cy={r.y} r="5.4" fill={r.color} stroke="#ffffff" strokeWidth="2" />
+                </g>
+              );
+            }
+            return (
+              <circle
+                key={r.id}
+                cx={r.x}
+                cy={r.y}
+                r={3.1}
+                fill={r.color}
+                stroke="#0b1018"
+                strokeWidth="0.9"
+                opacity="0.82"
+              />
+            );
+          })}
       </svg>
     </div>
   );
 
-  const renderTouchControls = (localIdx: number, colorHex: string, compact = false) => {
+  const renderTouchControls = (localIdx: number, colorHex: string, compact = false, showItemButton = false, hud?: PlayerHudSnapshot) => {
     const leftOn = Boolean(activeBtns[`${localIdx}:left`]);
     const rightOn = Boolean(activeBtns[`${localIdx}:right`]);
     const gazOn = Boolean(activeBtns[`${localIdx}:throttle`]);
     const brakeOn = Boolean(activeBtns[`${localIdx}:brake`]);
     const driftOn = Boolean(activeBtns[`${localIdx}:drift`]);
-    const arrowSz = compact ? 'h-12 w-12' : 'h-[58px] w-[58px]';
-    const actSz = compact ? 'h-11 px-2.5 text-[10px]' : 'h-[52px] px-3 text-[11px]';
+    const arrowSz = compact ? 'h-12 w-12' : 'h-[62px] w-[62px]';
+    const actSz = compact ? 'h-11 px-2.5 text-[10px]' : 'h-[54px] px-3.5 text-[11px]';
+    const itemMeta = hud?.item ? ITEM_META[hud.item] : null;
+    const ItemIcon = itemMeta?.Icon;
+    const reserveMeta = hud?.secondaryItem ? ITEM_META[hud.secondaryItem] : null;
+    const ReserveIcon = reserveMeta?.Icon;
+    const canUseItem = Boolean(hud?.item && !hud.itemSpinning);
 
     return (
-      <div className="pointer-events-auto flex w-full items-end justify-between gap-2">
+      <div className="touch-game pointer-events-auto flex w-full items-end justify-between gap-2 select-none">
         {/* Left thumb: unified directional slide-steering pad (◄ ►) */}
         <div
           role="group"
           aria-label={`Direction joueur ${localIdx + 1}`}
-          onPointerDown={(e) => handleSteerPointer(localIdx, e)}
+          onPointerDown={(e) => {
+            e.preventDefault();
+            handleSteerPointer(localIdx, e);
+          }}
           onPointerMove={(e) => {
             if (e.currentTarget.hasPointerCapture(e.pointerId)) handleSteerPointer(localIdx, e);
           }}
           onPointerUp={(e) => handleSteerPointer(localIdx, e)}
           onPointerCancel={(e) => handleSteerPointer(localIdx, e)}
           onLostPointerCapture={(e) => handleSteerPointer(localIdx, e)}
-          className="touch-game flex items-center gap-1 rounded-2xl border border-white/15 bg-[#0b1018]/72 p-1"
+          className="touch-game flex items-center gap-1.5 rounded-2xl border border-white/20 bg-[#0b1018]/78 p-1.5"
         >
           <div
-            style={{ borderColor: leftOn ? colorHex : `${colorHex}80`, color: leftOn ? '#0b1018' : colorHex, backgroundColor: leftOn ? colorHex : 'rgba(11,16,24,0.88)' }}
-            className={`flex ${arrowSz} items-center justify-center rounded-xl border transition-transform ${leftOn ? 'scale-95' : ''}`}
+            style={{ borderColor: leftOn ? colorHex : `${colorHex}90`, color: leftOn ? '#0b1018' : colorHex, backgroundColor: leftOn ? colorHex : 'rgba(11,16,24,0.9)' }}
+            className={`flex ${arrowSz} items-center justify-center rounded-xl border-2 transition-transform ${leftOn ? 'scale-95' : ''}`}
           >
             <ChevronLeft className={compact ? 'h-6 w-6' : 'h-8 w-8'} />
           </div>
           <div
-            style={{ borderColor: rightOn ? colorHex : `${colorHex}80`, color: rightOn ? '#0b1018' : colorHex, backgroundColor: rightOn ? colorHex : 'rgba(11,16,24,0.88)' }}
-            className={`flex ${arrowSz} items-center justify-center rounded-xl border transition-transform ${rightOn ? 'scale-95' : ''}`}
+            style={{ borderColor: rightOn ? colorHex : `${colorHex}90`, color: rightOn ? '#0b1018' : colorHex, backgroundColor: rightOn ? colorHex : 'rgba(11,16,24,0.9)' }}
+            className={`flex ${arrowSz} items-center justify-center rounded-xl border-2 transition-transform ${rightOn ? 'scale-95' : ''}`}
           >
             <ChevronRight className={compact ? 'h-6 w-6' : 'h-8 w-8'} />
           </div>
         </div>
 
-        {/* Right thumb: Gas, Brake, Drift & Recover */}
-        <div className="flex flex-col items-end gap-1.5">
-          <div className="flex items-center gap-1.5">
+        {/* Right thumb: OBJET + DRIFT above, FREIN + GAZ below */}
+        <div className="flex flex-col items-end gap-2">
+          <div className="flex items-center gap-2">
+            {showItemButton && mode !== 'time-trial' && (
+              <div className="relative flex items-center gap-1">
+                {reserveMeta && ReserveIcon && (
+                  <div
+                    aria-label={`Réserve : ${reserveMeta.label}`}
+                    className={`flex ${compact ? 'h-8 w-8' : 'h-10 w-10'} items-center justify-center rounded-lg border border-white/30 bg-[#0b1018]/88`}
+                  >
+                    <ReserveIcon className={`${compact ? 'h-4 w-4' : 'h-5 w-5'} ${reserveMeta.color}`} />
+                  </div>
+                )}
+                <button
+                  type="button"
+                  tabIndex={-1}
+                  disabled={!canUseItem}
+                  onPointerDown={(e) => {
+                    e.preventDefault();
+                    e.currentTarget.blur();
+                    onTouch(localIdx, 'item', true);
+                  }}
+                  onPointerUp={() => onTouch(localIdx, 'item', false)}
+                  onPointerCancel={() => onTouch(localIdx, 'item', false)}
+                  aria-label={itemMeta ? `Utiliser ${itemMeta.label}` : 'Aucun objet'}
+                  className={`touch-game relative flex ${compact ? 'h-11 min-w-[60px] px-2' : 'h-[54px] min-w-[82px] px-3'} items-center justify-center gap-1.5 rounded-xl border-2 font-bold transition-transform cursor-pointer ${
+                    hud?.itemSpinning
+                      ? 'animate-pulse border-amber-300/80 bg-amber-500/20 text-amber-200'
+                      : canUseItem
+                      ? hud?.rearGuardActive
+                        ? 'border-emerald-300 bg-emerald-500/25 text-white active:scale-95'
+                        : 'border-amber-300 bg-amber-500/25 text-amber-100 active:scale-95'
+                      : 'border-white/20 bg-[#0b1018]/75 text-slate-400'
+                  }`}
+                >
+                  {itemMeta && ItemIcon ? (
+                    <>
+                      <ItemIcon className={`${compact ? 'h-5 w-5' : 'h-6 w-6'} ${itemMeta.color}`} />
+                      <span className="text-[10px] font-extrabold tracking-wide">{itemMeta.label}</span>
+                      {(hud?.itemCharges ?? 0) > 1 && (
+                        <span className="absolute -right-1.5 -top-1.5 rounded-full bg-orange-400 px-1.5 py-0.5 font-mono-num text-[9px] font-bold text-slate-950">
+                          x{hud?.itemCharges}
+                        </span>
+                      )}
+                    </>
+                  ) : (
+                    <span className="text-[10px] font-bold">{hud?.itemSpinning ? '…' : 'OBJET'}</span>
+                  )}
+                </button>
+              </div>
+            )}
             <button
               type="button"
               tabIndex={-1}
               onPointerDown={(e) => {
+                e.preventDefault();
                 e.currentTarget.setPointerCapture(e.pointerId);
                 setCtrl(localIdx, 'drift', true);
               }}
@@ -331,35 +443,22 @@ export const GameHud: React.FC<GameHudProps> = React.memo(({
               onPointerCancel={() => setCtrl(localIdx, 'drift', false)}
               onLostPointerCapture={() => setCtrl(localIdx, 'drift', false)}
               aria-label={`Dérapage joueur ${localIdx + 1}`}
-              className={`touch-game flex ${actSz} items-center justify-center rounded-xl border font-bold transition-transform cursor-pointer ${
+              className={`touch-game flex ${actSz} items-center justify-center rounded-xl border-2 font-bold transition-transform cursor-pointer ${
                 driftOn
                   ? 'scale-95 border-cyan-300 bg-cyan-400 text-slate-950'
-                  : 'border-cyan-400/60 bg-[#0b1018]/88 text-cyan-300'
+                  : 'border-cyan-400/70 bg-[#0b1018]/88 text-cyan-200'
               }`}
             >
               DRIFT
             </button>
-            <button
-              type="button"
-              tabIndex={-1}
-              onPointerDown={(e) => {
-                e.currentTarget.blur();
-                onRecover(localIdx);
-              }}
-              aria-label={`Remonter sur la route joueur ${localIdx + 1}`}
-              title="Remonter sur la route (R)"
-              className={`touch-game flex ${compact ? 'h-11 w-11' : 'h-[52px] w-[52px]'} flex-col items-center justify-center rounded-xl border border-white/25 bg-[#0b1018]/88 text-slate-200 active:scale-95 active:bg-white/20 cursor-pointer`}
-            >
-              <CornerUpLeft className="h-4 w-4" />
-              <span className="text-[8px] font-bold">ROUTE</span>
-            </button>
           </div>
 
-          <div className="flex items-center gap-1.5">
+          <div className="flex items-center gap-2">
             <button
               type="button"
               tabIndex={-1}
               onPointerDown={(e) => {
+                e.preventDefault();
                 e.currentTarget.setPointerCapture(e.pointerId);
                 setCtrl(localIdx, 'brake', true);
               }}
@@ -367,10 +466,10 @@ export const GameHud: React.FC<GameHudProps> = React.memo(({
               onPointerCancel={() => setCtrl(localIdx, 'brake', false)}
               onLostPointerCapture={() => setCtrl(localIdx, 'brake', false)}
               aria-label={`Freiner ou reculer joueur ${localIdx + 1}`}
-              className={`touch-game flex ${compact ? 'h-11 px-2.5 text-[10px]' : 'h-[54px] px-3.5 text-[11px]'} items-center justify-center gap-1 rounded-xl border font-bold transition-transform cursor-pointer ${
+              className={`touch-game flex ${compact ? 'h-11 px-2.5 text-[10px]' : 'h-[58px] px-4 text-xs'} items-center justify-center gap-1 rounded-xl border-2 font-bold transition-transform cursor-pointer ${
                 brakeOn
                   ? 'scale-95 border-rose-300 bg-rose-500 text-white'
-                  : 'border-rose-400/55 bg-[#0b1018]/88 text-rose-300'
+                  : 'border-rose-400/65 bg-[#0b1018]/88 text-rose-200'
               }`}
             >
               <ChevronDown className="h-4 w-4" />
@@ -380,6 +479,7 @@ export const GameHud: React.FC<GameHudProps> = React.memo(({
               type="button"
               tabIndex={-1}
               onPointerDown={(e) => {
+                e.preventDefault();
                 e.currentTarget.setPointerCapture(e.pointerId);
                 setCtrl(localIdx, 'throttle', true);
               }}
@@ -387,12 +487,12 @@ export const GameHud: React.FC<GameHudProps> = React.memo(({
               onPointerCancel={() => setCtrl(localIdx, 'throttle', false)}
               onLostPointerCapture={() => setCtrl(localIdx, 'throttle', false)}
               aria-label={`Accélérer joueur ${localIdx + 1}`}
-              className={`touch-game flex ${compact ? 'h-11 px-3 text-[10px]' : 'h-[54px] px-4 text-xs'} items-center justify-center gap-1 rounded-xl border font-bold transition-transform cursor-pointer ${
+              className={`touch-game flex ${compact ? 'h-11 px-3 text-[10px]' : 'h-[58px] px-5 text-xs'} items-center justify-center gap-1 rounded-xl border-2 font-bold transition-transform cursor-pointer ${
                 gazOn || (autoThrottle && !brakeOn && isTouchDevice)
                   ? gazOn
                     ? 'scale-95 border-emerald-300 bg-emerald-400 text-slate-950'
-                    : 'border-emerald-400/75 bg-emerald-500/20 text-emerald-200'
-                  : 'border-emerald-400/55 bg-[#0b1018]/88 text-emerald-300'
+                    : 'border-emerald-400/80 bg-emerald-500/25 text-emerald-100'
+                  : 'border-emerald-400/65 bg-[#0b1018]/88 text-emerald-200'
               }`}
             >
               <ChevronUp className="h-4 w-4" />
@@ -404,8 +504,23 @@ export const GameHud: React.FC<GameHudProps> = React.memo(({
     );
   };
 
-  const renderUtilityButtons = () => (
+  const renderUtilityButtons = (includeRecover = false) => (
     <div className="pointer-events-auto flex items-center gap-1 sm:gap-1.5">
+      {includeRecover && (
+        <button
+          type="button"
+          tabIndex={-1}
+          onClick={(e) => {
+            e.currentTarget.blur();
+            onRecover(0);
+          }}
+          aria-label="Remonter sur la route"
+          title="Remonter sur la route"
+          className="flex h-8 w-8 items-center justify-center rounded-lg border border-cyan-400/40 bg-[#0b1018]/85 text-cyan-300 cursor-pointer sm:h-10 sm:w-10"
+        >
+          <CornerUpLeft className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
+        </button>
+      )}
       <button
         type="button"
         tabIndex={-1}
@@ -568,7 +683,7 @@ export const GameHud: React.FC<GameHudProps> = React.memo(({
 
           {/* Bottom touch bar */}
           <div className="flex w-full items-end">
-            {renderTouchControls(localIdx, hud.paintHex, compact)}
+            {renderTouchControls(localIdx, hud.paintHex, compact, isTouchDevice, hud)}
           </div>
         </div>
       );
@@ -698,17 +813,18 @@ export const GameHud: React.FC<GameHudProps> = React.memo(({
       )}
 
       {/* Top Row */}
-      <div className="relative z-20 flex items-start justify-between gap-2 p-2.5 sm:gap-3 sm:p-5 pt-safe">
+      <div className="relative z-20 flex items-start justify-between gap-2 px-3 pb-1 sm:gap-3 sm:p-5 pt-safe">
         <div className="flex items-start gap-2.5 sm:gap-4">
-          <div className="flex items-end gap-2">
-            <span className="font-display text-5xl font-bold italic leading-none text-amber-400 hud-stroke tabular-nums sm:text-6xl">
+          <div className="flex items-baseline gap-1.5 rounded-xl border border-white/15 bg-[#0b1018]/65 px-2.5 py-1 sm:border-0 sm:bg-transparent sm:p-0">
+            <span className={`font-display text-4xl font-bold italic leading-none hud-stroke tabular-nums sm:text-6xl ${rankColorClass(p1.rank)}`}>
               {p1.rank}
+              <sup className="ml-0.5 text-lg font-bold not-italic sm:text-2xl">{rankSuffix(p1.rank)}</sup>
             </span>
-            <div className="pb-1 text-left">
-              <div className="text-[11px] font-bold tracking-wider text-slate-300 hud-stroke">
-                / {p1.totalRacers}
+            <div className="text-left">
+              <div className="text-[11px] font-bold tracking-wider text-slate-200 hud-stroke">
+                /{p1.totalRacers}
               </div>
-              <div className="font-mono-num text-[10px] font-semibold text-white hud-stroke whitespace-nowrap sm:text-xs">
+              <div className="font-mono-num text-[10px] font-bold text-amber-200 hud-stroke whitespace-nowrap sm:text-xs">
                 {p1.battleVariant ? (
                   p1.battleVariant === 'balloon' ? (
                     <span className="inline-flex items-center gap-1">
@@ -730,7 +846,7 @@ export const GameHud: React.FC<GameHudProps> = React.memo(({
                   ) : p1.battleVariant === 'bob-omb' ? (
                     <span>{p1.battleScore ?? 0} KO · {p1.battleTimeLeft ?? 0}s</span>
                   ) : (
-                    <span>{p1.coins} pièces · {p1.battleTimeLeft ?? 0}s</span>
+                    <span>{p1.coins} pc. · {p1.battleTimeLeft ?? 0}s</span>
                   )
                 ) : (
                   `T${p1.lap}/${p1.totalLaps}`
@@ -739,7 +855,7 @@ export const GameHud: React.FC<GameHudProps> = React.memo(({
             </div>
           </div>
 
-          {mode !== 'time-trial' && renderItemSlot(p1, 0, false)}
+          {mode !== 'time-trial' && !isTouchDevice && renderItemSlot(p1, 0, false)}
 
           <div className="hidden pt-1 sm:block">
             <div className="font-mono-num text-lg font-bold text-white hud-stroke">
@@ -753,7 +869,8 @@ export const GameHud: React.FC<GameHudProps> = React.memo(({
         </div>
 
         <div className="flex flex-col items-end gap-2">
-          {renderUtilityButtons()}
+          {renderUtilityButtons(isTouchDevice)}
+          {isTouchDevice && renderMinimapBox(isShortLandscape ? 'h-16 w-16' : 'h-20 w-20')}
           {renderStatusBadges(p1)}
         </div>
       </div>
@@ -802,12 +919,18 @@ export const GameHud: React.FC<GameHudProps> = React.memo(({
       {isTouchDevice ? (
         <div
           className={`relative z-20 flex w-full flex-col ${
-            isShortLandscape ? 'gap-1.5 px-3 pb-2.5 pt-1' : 'gap-2 p-3'
+            isShortLandscape ? 'gap-1.5 px-3 pb-2.5 pt-1' : 'gap-2.5 px-3 pt-1'
           } pb-safe`}
         >
-          {/* Info row above touch buttons: minimap on left, coins + speed on right */}
+          {/* Compact status strip above thumb controls: reserve item on left, coins + speed + drift bar on right */}
           <div className="flex items-end justify-between gap-2">
-            {renderMinimapBox(isShortLandscape ? 'h-16 w-16' : 'h-20 w-20')}
+            <div className="flex items-center gap-2">
+              {mode !== 'time-trial' && p1.secondaryItem && (
+                <div className="rounded-lg border border-white/30 bg-[#0b1018]/82 px-2 py-1 text-[10px] font-bold text-slate-100">
+                  Réserve : {ITEM_META[p1.secondaryItem].label}
+                </div>
+              )}
+            </div>
 
             <div className="flex flex-col items-end gap-1">
               <div className="flex items-center gap-3 text-xs font-bold text-amber-300 hud-stroke tabular-nums">
@@ -839,9 +962,9 @@ export const GameHud: React.FC<GameHudProps> = React.memo(({
             </div>
           </div>
 
-          {/* Full-width two-thumb driving bar: ◄ ► on bottom-left, DRIFT/ROUTE/FREIN/GAZ on bottom-right */}
+          {/* Full-width two-thumb driving bar: ◄ ► on bottom-left, OBJET/DRIFT/FREIN/GAZ on bottom-right */}
           <div className="w-full">
-            {renderTouchControls(0, p1.paintHex, isShortLandscape)}
+            {renderTouchControls(0, p1.paintHex, isShortLandscape, true, p1)}
           </div>
         </div>
       ) : (

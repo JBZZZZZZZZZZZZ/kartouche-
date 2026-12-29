@@ -48,6 +48,7 @@ public class NearbyBridgePlugin {
     private final Set<String> connectedEndpoints = Collections.synchronizedSet(new HashSet<>());
 
     private volatile boolean isHost = false;
+    private volatile boolean isConnecting = false;
     private volatile String currentDisplayName = "Kartouche";
     private volatile Runnable pendingAction = null;
 
@@ -75,14 +76,18 @@ public class NearbyBridgePlugin {
     private final ConnectionLifecycleCallback connectionLifecycleCallback = new ConnectionLifecycleCallback() {
         @Override
         public void onConnectionInitiated(String endpointId, ConnectionInfo info) {
+            dispatchWindowEvent("kartouche:native-status", "Connexion avec " + info.getEndpointName() + "…");
             client.acceptConnection(endpointId, payloadCallback);
         }
 
         @Override
         public void onConnectionResult(String endpointId, ConnectionResolution result) {
+            isConnecting = false;
             int code = result.getStatus().getStatusCode();
             if (code == ConnectionsStatusCodes.STATUS_OK) {
                 connectedEndpoints.add(endpointId);
+                int count = connectedEndpoints.size();
+                dispatchWindowEvent("kartouche:native-status", "Relié à " + count + " appareil(s)");
                 dispatchWindowEvent("kartouche:native-connected", endpointId);
             } else if (code == ConnectionsStatusCodes.STATUS_CONNECTION_REJECTED) {
                 dispatchWindowEvent("kartouche:native-error", "Connexion refusée par l'appareil proche.");
@@ -94,15 +99,24 @@ public class NearbyBridgePlugin {
         @Override
         public void onDisconnected(String endpointId) {
             connectedEndpoints.remove(endpointId);
+            int count = connectedEndpoints.size();
+            dispatchWindowEvent(
+                "kartouche:native-status",
+                count > 0 ? "Relié à " + count + " appareil(s)" : "Appareil déconnecté — en attente…"
+            );
+            dispatchWindowEvent("kartouche:native-disconnected", endpointId);
         }
     };
 
     private final EndpointDiscoveryCallback endpointDiscoveryCallback = new EndpointDiscoveryCallback() {
         @Override
         public void onEndpointFound(String endpointId, DiscoveredEndpointInfo info) {
-            if (isHost) return;
+            if (isHost || isConnecting || connectedEndpoints.contains(endpointId)) return;
+            isConnecting = true;
+            dispatchWindowEvent("kartouche:native-status", "Hôte trouvé (" + info.getEndpointName() + "), connexion…");
             client.requestConnection(currentDisplayName, endpointId, connectionLifecycleCallback)
                 .addOnFailureListener(err -> {
+                    isConnecting = false;
                     String msg = err.getLocalizedMessage();
                     dispatchWindowEvent(
                         "kartouche:native-error",
@@ -113,7 +127,9 @@ public class NearbyBridgePlugin {
 
         @Override
         public void onEndpointLost(String endpointId) {
-            // Géré par onDisconnected
+            if (!connectedEndpoints.contains(endpointId)) {
+                isConnecting = false;
+            }
         }
     };
 
@@ -129,9 +145,11 @@ public class NearbyBridgePlugin {
         String safeName = sanitizeName(displayName, "Hôte");
         this.currentDisplayName = safeName;
         this.isHost = true;
+        this.isConnecting = false;
 
         ensurePermissionsOrRun(() -> {
             stopNearbyInternal();
+            dispatchWindowEvent("kartouche:native-status", "Salon " + safeRoom + " ouvert — en attente…");
             AdvertisingOptions options = new AdvertisingOptions.Builder()
                 .setStrategy(Strategy.P2P_STAR)
                 .build();
@@ -140,6 +158,8 @@ public class NearbyBridgePlugin {
                 SERVICE_PREFIX + safeRoom,
                 connectionLifecycleCallback,
                 options
+            ).addOnSuccessListener(unused ->
+                dispatchWindowEvent("kartouche:native-status", "Salon " + safeRoom + " visible — en attente…")
             ).addOnFailureListener(err -> {
                 String msg = err.getLocalizedMessage();
                 dispatchWindowEvent(
@@ -156,9 +176,11 @@ public class NearbyBridgePlugin {
         String safeName = sanitizeName(displayName, "Invité");
         this.currentDisplayName = safeName;
         this.isHost = false;
+        this.isConnecting = false;
 
         ensurePermissionsOrRun(() -> {
             stopNearbyInternal();
+            dispatchWindowEvent("kartouche:native-status", "Recherche du salon " + safeRoom + "…");
             DiscoveryOptions options = new DiscoveryOptions.Builder()
                 .setStrategy(Strategy.P2P_STAR)
                 .build();
@@ -166,6 +188,8 @@ public class NearbyBridgePlugin {
                 SERVICE_PREFIX + safeRoom,
                 endpointDiscoveryCallback,
                 options
+            ).addOnSuccessListener(unused ->
+                dispatchWindowEvent("kartouche:native-status", "Recherche active pour " + safeRoom + "…")
             ).addOnFailureListener(err -> {
                 String msg = err.getLocalizedMessage();
                 dispatchWindowEvent(
@@ -193,6 +217,8 @@ public class NearbyBridgePlugin {
         activity.runOnUiThread(() -> {
             stopNearbyInternal();
             isHost = false;
+            isConnecting = false;
+            dispatchWindowEvent("kartouche:native-status", "Déconnecté");
         });
     }
 
@@ -210,7 +236,7 @@ public class NearbyBridgePlugin {
         Runnable action = pendingAction;
         pendingAction = null;
         if (allGranted && action != null) {
-            action.run();
+            activity.runOnUiThread(action);
         } else if (!allGranted) {
             dispatchWindowEvent(
                 "kartouche:native-error",

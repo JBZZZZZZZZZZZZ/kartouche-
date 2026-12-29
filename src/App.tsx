@@ -6,7 +6,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ENGINE_CLASSES, getCircuitById, getCupById } from './game/catalog';
 import { KartEngine } from './game/KartEngine';
-import { LocalSyncClient } from './game/localSync';
+import { LocalSyncClient, type LocalSyncSnapshot } from './game/localSync';
 import { evaluateNewAchievements, loadCareer, MEDAL_ORDER, saveCareer, unlockKart } from './game/save';
 import { allocateDevices } from './game/trackMath';
 import type {
@@ -29,7 +29,6 @@ import type {
 import { GameHud } from './components/GameHud';
 import { GarageModal } from './components/GarageModal';
 import { MultiDeviceModal } from './components/MultiDeviceModal';
-import { OfflineIndicator } from './components/OfflineIndicator';
 import { RecordsModal } from './components/RecordsModal';
 import { PauseModal, ResultsModal } from './components/StatusModal';
 import { TitleOverlay } from './components/TitleOverlay';
@@ -52,6 +51,9 @@ export default function App() {
   const [showMultiDevice, setShowMultiDevice] = useState(false);
   const [showRecords, setShowRecords] = useState(false);
   const [contextLost, setContextLost] = useState(false);
+  const [syncSnap, setSyncSnap] = useState<LocalSyncSnapshot>(() => syncClient.getSnapshot());
+  const peerDeviceMapRef = useRef<Record<string, number>>({});
+  const applyingRemoteLobbyRef = useRef(false);
 
   const [hudList, setHudList] = useState<PlayerHudSnapshot[]>([]);
   const [minimapTrack, setMinimapTrack] = useState<MinimapPoint[]>([]);
@@ -225,11 +227,76 @@ export default function App() {
   }, [handleRaceFinished, syncClient]);
 
   useEffect(() => {
+    const unsub = syncClient.onSnapshot(setSyncSnap);
+    return () => {
+      unsub();
+    };
+  }, [syncClient]);
+
+  useEffect(() => {
     return () => {
       void syncClient.disconnect();
       syncClient.dispose();
     };
   }, [syncClient]);
+
+  const buildPeerDeviceMap = useCallback((hostDeviceIndex: number): Record<string, number> => {
+    const map: Record<string, number> = { [syncClient.getLocalPeerId()]: hostDeviceIndex };
+    const used = new Set<number>([hostDeviceIndex]);
+    const peers = syncClient.getSnapshot().peers;
+    for (const peer of peers) {
+      let chosen = peerDeviceMapRef.current[peer.peerId];
+      if (chosen === undefined || used.has(chosen)) {
+        chosen = 0;
+        while (used.has(chosen) && chosen < 5) chosen += 1;
+      }
+      map[peer.peerId] = chosen;
+      used.add(chosen);
+    }
+    peerDeviceMapRef.current = map;
+    return map;
+  }, [syncClient]);
+
+  const broadcastLobbyConfig = useCallback((c: CareerSave, m: GameMode, reliable = false) => {
+    const snap = syncClient.getSnapshot();
+    if (!snap.connected || snap.role !== 'host') return;
+    const peerDeviceMap = buildPeerDeviceMap(c.multiDevice.myDeviceIndex);
+    const pkt = {
+      type: 'lobby:config' as const,
+      roomCode: syncClient.getRoomCode(),
+      senderId: syncClient.getLocalPeerId(),
+      seq: syncClient.nextSeq(),
+      mode: m,
+      battleVariant: m === 'battle' ? c.battleVariant : undefined,
+      selectedCupId: c.selectedCupId,
+      circuitId: c.selectedCircuitId,
+      engineClass: c.engineClass,
+      lapsCount: c.lapsCount,
+      multiDevice: c.multiDevice,
+      players: c.players,
+      peerDeviceMap,
+    };
+    if (reliable) {
+      syncClient.sendReliable(pkt, 2, 180);
+    } else {
+      syncClient.send(pkt);
+    }
+  }, [buildPeerDeviceMap, syncClient]);
+
+  // Host automatically pushes lobby settings whenever they change on the title screen
+  useEffect(() => {
+    if (screen !== 'title' || applyingRemoteLobbyRef.current) return;
+    if (!syncSnap.connected || syncSnap.role !== 'host') return;
+    broadcastLobbyConfig(career, mode, false);
+  }, [
+    broadcastLobbyConfig,
+    career,
+    mode,
+    screen,
+    syncSnap.connected,
+    syncSnap.peers.length,
+    syncSnap.role,
+  ]);
 
   const startRaceFlow = useCallback((overrideMode?: GameMode, overrideCircuit?: string, resetGp = true) => {
     const engine = engineRef.current;
@@ -271,37 +338,143 @@ export default function App() {
     if (document.activeElement instanceof HTMLElement) {
       document.activeElement.blur();
     }
-    engine.startRace(targetCircuit, m, c.engineClass, laps, c, c.battleVariant);
+    const syncSnapNow = syncClient.getSnapshot();
+    let launchCareer = c;
+    let peerDeviceMap: Record<string, number> | undefined;
+    if (syncSnapNow.connected && syncSnapNow.role === 'host') {
+      peerDeviceMap = buildPeerDeviceMap(c.multiDevice.myDeviceIndex);
+      const neededDevices = Math.max(c.multiDevice.totalDevices, syncSnapNow.peers.length + 1);
+      const neededPlayers = Math.max(c.multiDevice.totalPlayers, neededDevices);
+      if (neededDevices !== c.multiDevice.totalDevices || neededPlayers !== c.multiDevice.totalPlayers) {
+        const md: MultiDeviceConfig = {
+          ...c.multiDevice,
+          totalPlayers: Math.min(6, neededPlayers),
+          totalDevices: Math.min(6, neededDevices),
+          devices: allocateDevices(Math.min(6, neededPlayers), Math.min(6, neededDevices), c.multiDevice.splitDeviceIndices),
+        };
+        launchCareer = { ...c, multiDevice: md };
+        careerRef.current = launchCareer;
+        setCareer(launchCareer);
+      }
+    }
+
+    engine.startRace(targetCircuit, m, launchCareer.engineClass, laps, launchCareer, launchCareer.battleVariant);
     setScreen('playing');
 
-    const syncSnap = syncClient.getSnapshot();
-    if (syncSnap.connected && syncSnap.role === 'host') {
-      syncClient.send({
-        type: 'race:start',
-        roomCode: syncClient.getRoomCode(),
-        senderId: syncClient.getLocalPeerId(),
-        seq: syncClient.nextSeq(),
-        circuitId: targetCircuit,
-        mode: m,
-        battleVariant: m === 'battle' ? c.battleVariant : undefined,
-        engineClass: c.engineClass,
-        lapsCount: laps,
-        startAtEpochMs: Date.now() + 200,
-      });
+    if (syncSnapNow.connected && syncSnapNow.role === 'host') {
+      const raceId = `${syncClient.getLocalPeerId()}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+      syncClient.sendReliable(
+        {
+          type: 'race:start',
+          roomCode: syncClient.getRoomCode(),
+          senderId: syncClient.getLocalPeerId(),
+          seq: syncClient.nextSeq(),
+          raceId,
+          circuitId: targetCircuit,
+          selectedCupId: launchCareer.selectedCupId,
+          mode: m,
+          battleVariant: m === 'battle' ? launchCareer.battleVariant : undefined,
+          engineClass: launchCareer.engineClass,
+          lapsCount: laps,
+          startAtEpochMs: Date.now() + 250,
+          multiDevice: launchCareer.multiDevice,
+          players: launchCareer.players,
+          peerDeviceMap,
+        },
+        3,
+        180
+      );
     }
-  }, [syncClient]);
+  }, [buildPeerDeviceMap, syncClient]);
 
   useEffect(() => {
     const unsub = syncClient.onPacket((pkt) => {
+      const snap = syncClient.getSnapshot();
+
+      // Host: when a new guest sends peer:hello, assign unique device slot & push lobby config
+      if (pkt.type === 'peer:hello' && snap.role === 'host') {
+        const c = careerRef.current;
+        const peerMap = buildPeerDeviceMap(c.multiDevice.myDeviceIndex);
+        const neededDevices = Math.min(6, Math.max(c.multiDevice.totalDevices, Object.keys(peerMap).length));
+        const neededPlayers = Math.min(6, Math.max(c.multiDevice.totalPlayers, neededDevices));
+        let nextCareer = c;
+        if (neededDevices !== c.multiDevice.totalDevices || neededPlayers !== c.multiDevice.totalPlayers) {
+          nextCareer = {
+            ...c,
+            multiDevice: {
+              ...c.multiDevice,
+              totalPlayers: neededPlayers,
+              totalDevices: neededDevices,
+              devices: allocateDevices(neededPlayers, neededDevices, c.multiDevice.splitDeviceIndices),
+            },
+          };
+          careerRef.current = nextCareer;
+          setCareer(nextCareer);
+        }
+        broadcastLobbyConfig(nextCareer, modeRef.current, false);
+        return;
+      }
+
+      // Guest: keep lobby settings, device numbering, and player profiles synced with host
+      if (pkt.type === 'lobby:config' && snap.role === 'guest') {
+        const myId = syncClient.getLocalPeerId();
+        const assignedIdx = pkt.peerDeviceMap?.[myId];
+        const nextMd: MultiDeviceConfig = {
+          ...pkt.multiDevice,
+          myDeviceIndex:
+            assignedIdx !== undefined
+              ? Math.max(0, Math.min(pkt.multiDevice.devices.length - 1, assignedIdx))
+              : Math.max(0, Math.min(pkt.multiDevice.devices.length - 1, careerRef.current.multiDevice.myDeviceIndex)),
+        };
+        applyingRemoteLobbyRef.current = true;
+        const nextCareer: CareerSave = {
+          ...careerRef.current,
+          selectedCupId: pkt.selectedCupId ?? careerRef.current.selectedCupId,
+          selectedCircuitId: pkt.circuitId,
+          engineClass: pkt.engineClass,
+          lapsCount: pkt.lapsCount,
+          battleVariant: pkt.battleVariant ?? careerRef.current.battleVariant,
+          multiDevice: nextMd,
+          players: pkt.players && pkt.players.length > 0 ? pkt.players : careerRef.current.players,
+        };
+        careerRef.current = nextCareer;
+        setCareer(nextCareer);
+        setMode(pkt.mode);
+        syncClient.setLocalIdentity(
+          nextCareer.players[nextMd.devices[nextMd.myDeviceIndex]?.playerSlots[0] ?? 0]?.name ?? 'Invité',
+          nextMd.myDeviceIndex
+        );
+        if (screenRef.current === 'title') {
+          engineRef.current?.loadCircuit(pkt.circuitId, 'title', nextCareer, { mode: pkt.mode });
+        }
+        window.setTimeout(() => {
+          applyingRemoteLobbyRef.current = false;
+        }, 0);
+        return;
+      }
+
       if (pkt.type !== 'race:start') return;
       const engine = engineRef.current;
       if (!engine) return;
+      const myId = syncClient.getLocalPeerId();
+      const baseMd = pkt.multiDevice ?? careerRef.current.multiDevice;
+      const assignedIdx = pkt.peerDeviceMap?.[myId];
+      const nextMd: MultiDeviceConfig = {
+        ...baseMd,
+        myDeviceIndex:
+          assignedIdx !== undefined
+            ? Math.max(0, Math.min(baseMd.devices.length - 1, assignedIdx))
+            : Math.max(0, Math.min(baseMd.devices.length - 1, careerRef.current.multiDevice.myDeviceIndex)),
+      };
       const nextCareer: CareerSave = {
         ...careerRef.current,
+        selectedCupId: pkt.selectedCupId ?? careerRef.current.selectedCupId,
         selectedCircuitId: pkt.circuitId,
         engineClass: pkt.engineClass,
         lapsCount: pkt.lapsCount,
         battleVariant: pkt.battleVariant ?? careerRef.current.battleVariant,
+        multiDevice: nextMd,
+        players: pkt.players && pkt.players.length > 0 ? pkt.players : careerRef.current.players,
       };
       careerRef.current = nextCareer;
       setCareer(nextCareer);
@@ -324,7 +497,7 @@ export default function App() {
     return () => {
       unsub();
     };
-  }, [syncClient]);
+  }, [broadcastLobbyConfig, buildPeerDeviceMap, syncClient]);
 
   const handleNextAfterResults = useCallback(() => {
     const c = careerRef.current;
@@ -337,24 +510,33 @@ export default function App() {
       setSummary(null);
       engineRef.current?.startRace(nextCircuitId, 'grand-prix', c.engineClass, 3, c);
       setScreen('playing');
-      const syncSnap = syncClient.getSnapshot();
-      if (syncSnap.connected && syncSnap.role === 'host') {
-        syncClient.send({
-          type: 'race:start',
-          roomCode: syncClient.getRoomCode(),
-          senderId: syncClient.getLocalPeerId(),
-          seq: syncClient.nextSeq(),
-          circuitId: nextCircuitId,
-          mode: 'grand-prix',
-          engineClass: c.engineClass,
-          lapsCount: 3,
-          startAtEpochMs: Date.now() + 200,
-        });
+      const syncSnapNow = syncClient.getSnapshot();
+      if (syncSnapNow.connected && syncSnapNow.role === 'host') {
+        syncClient.sendReliable(
+          {
+            type: 'race:start',
+            roomCode: syncClient.getRoomCode(),
+            senderId: syncClient.getLocalPeerId(),
+            seq: syncClient.nextSeq(),
+            raceId: `${syncClient.getLocalPeerId()}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+            circuitId: nextCircuitId,
+            selectedCupId: c.selectedCupId,
+            mode: 'grand-prix',
+            engineClass: c.engineClass,
+            lapsCount: 3,
+            startAtEpochMs: Date.now() + 250,
+            multiDevice: c.multiDevice,
+            players: c.players,
+            peerDeviceMap: buildPeerDeviceMap(c.multiDevice.myDeviceIndex),
+          },
+          3,
+          180
+        );
       }
     } else {
       startRaceFlow(modeRef.current, activeCircuitIdRef.current, true);
     }
-  }, [startRaceFlow, summary, syncClient]);
+  }, [buildPeerDeviceMap, startRaceFlow, summary, syncClient]);
 
   const handleQuitToTitle = useCallback(() => {
     const c = careerRef.current;
@@ -506,6 +688,7 @@ export default function App() {
           onToggleAutoThrottle={toggleAutoThrottle}
           onToggleSmartSteering={toggleSmartSteering}
           onRenamePlayer={(name) => updatePlayer(0, { name }, false)}
+          syncBadge={syncSnap.connected ? `BT · ${syncSnap.peers.length + 1}` : null}
         />
       )}
 
@@ -585,8 +768,6 @@ export default function App() {
       )}
 
       {showRecords && <RecordsModal career={career} onClose={() => setShowRecords(false)} />}
-
-      <OfflineIndicator />
     </div>
   );
 }

@@ -21,6 +21,7 @@ interface TitleOverlayProps {
   onToggleAutoThrottle: () => void;
   onToggleSmartSteering: () => void;
   onRenamePlayer: (name: string) => void;
+  syncBadge?: string | null;
 }
 
 const BIOME_LABELS: Record<BiomeId, string> = {
@@ -69,6 +70,7 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
   onToggleAutoThrottle,
   onToggleSmartSteering,
   onRenamePlayer,
+  syncBadge,
 }) => {
   const activeCup = CUPS.find((c) => c.id === career.selectedCupId) ?? CUPS[0];
   const md = career.multiDevice;
@@ -104,6 +106,11 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
           >
             <Smartphone className="h-3.5 w-3.5" />
             <span>Appareils</span>
+            {syncBadge && (
+              <span className="rounded bg-cyan-400 px-1.5 py-0.5 font-mono-num text-[10px] font-bold text-slate-950">
+                {syncBadge}
+              </span>
+            )}
           </button>
           <button
             type="button"

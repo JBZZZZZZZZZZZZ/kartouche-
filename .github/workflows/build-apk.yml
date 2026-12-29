@@ -88,13 +88,17 @@ jobs:
               manifest_path.write_text(manifest, encoding="utf-8")
 
           # 2. android/app/build.gradle
+          import os
           gradle_path = Path("android/app/build.gradle")
           gradle = gradle_path.read_text(encoding="utf-8")
           dep_line = 'implementation "com.google.android.gms:play-services-nearby:19.3.0"'
           if dep_line not in gradle:
               assert "dependencies {" in gradle, "Missing dependencies block in android/app/build.gradle"
               gradle = gradle.replace("dependencies {", f"dependencies {{\n    {dep_line}", 1)
-              gradle_path.write_text(gradle, encoding="utf-8")
+          run_num = os.environ.get("GITHUB_RUN_NUMBER", "1")
+          gradle = gradle.replace("versionCode 1", f"versionCode {run_num}", 1)
+          gradle = gradle.replace('versionName "1.0"', f'versionName "1.0.{run_num}"', 1)
+          gradle_path.write_text(gradle, encoding="utf-8")
           PY
 
           npx cap sync android

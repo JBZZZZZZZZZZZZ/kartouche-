@@ -131,3 +131,24 @@ test('canSendState throttles independently per local player slot', () => {
   assert.equal(state.canSendState(1055, 50, '2'), true);
 });
 
+test('LocalPeerSessionState deduplicates repeated race:start bursts by raceId', () => {
+  const state = new LocalPeerSessionState('dev_guest', 'VOL404');
+  const startPkt = {
+    type: 'race:start' as const,
+    roomCode: 'VOL404',
+    senderId: 'dev_host',
+    seq: 1,
+    raceId: 'race_abc_123',
+    circuitId: 'solar-canyon',
+    mode: 'grand-prix' as const,
+    engineClass: '150cc' as const,
+    lapsCount: 3,
+    startAtEpochMs: 123456,
+  };
+  assert.equal(state.applyPacket(startPkt, 1000).accepted, true);
+  const dup = state.applyPacket({ ...startPkt, seq: 2 }, 1180);
+  assert.equal(dup.accepted, false);
+  assert.equal(dup.duplicateEvent, true);
+});
+
+

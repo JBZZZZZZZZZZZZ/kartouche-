@@ -493,39 +493,76 @@ export function createMysteryBoxTexture(renderer: THREE.WebGLRenderer): THREE.Ca
   return tex;
 }
 
-export function createNameTagSprite(name: string, accentHex: string): THREE.Sprite {
+export function createNameTagSprite(
+  name: string,
+  accentHex: string,
+  options?: { isHuman?: boolean; badgeLabel?: string }
+): THREE.Sprite {
+  const isHuman = Boolean(options?.isHuman);
+  const badge = (options?.badgeLabel ?? '').toUpperCase().slice(0, 3);
   const canvas = document.createElement('canvas');
-  canvas.width = 256;
-  canvas.height = 64;
+  canvas.width = 320;
+  canvas.height = 76;
   const ctx = canvas.getContext('2d')!;
-  const label = (name.trim() || 'PILOTE').slice(0, 12).toUpperCase();
+  const label = (name.trim() || 'PILOTE').slice(0, 11).toUpperCase();
 
   ctx.font = '700 28px "Chakra Petch", sans-serif';
   const textW = ctx.measureText(label).width;
-  const padX = 20;
-  const dotSpace = 22;
-  const boxW = Math.min(248, Math.max(96, textW + padX * 2 + dotSpace));
-  const boxH = 44;
-  const x0 = (256 - boxW) / 2;
-  const y0 = (64 - boxH) / 2;
+  const padX = 18;
+  const badgeW = isHuman ? 54 : 24;
+  const boxW = Math.min(308, Math.max(120, textW + padX * 2 + badgeW + 10));
+  const boxH = 48;
+  const x0 = (320 - boxW) / 2;
+  const y0 = (76 - boxH) / 2;
 
-  ctx.fillStyle = 'rgba(11, 16, 24, 0.82)';
-  ctx.strokeStyle = accentHex;
-  ctx.lineWidth = 3.5;
+  ctx.fillStyle = isHuman ? 'rgba(11, 18, 30, 0.92)' : 'rgba(11, 16, 24, 0.72)';
+  ctx.strokeStyle = isHuman ? '#fde047' : accentHex;
+  ctx.lineWidth = isHuman ? 4 : 2.8;
   ctx.beginPath();
-  ctx.roundRect(x0, y0, boxW, boxH, 10);
+  ctx.roundRect(x0, y0, boxW, boxH, 12);
   ctx.fill();
   ctx.stroke();
 
-  ctx.fillStyle = accentHex;
-  ctx.beginPath();
-  ctx.arc(x0 + 18, 32, 6, 0, Math.PI * 2);
-  ctx.fill();
+  if (isHuman) {
+    // Distinct human-player emblem pill (star/user icon + J1/J2)
+    ctx.fillStyle = accentHex;
+    ctx.beginPath();
+    ctx.roundRect(x0 + 7, y0 + 7, 48, boxH - 14, 8);
+    ctx.fill();
 
-  ctx.fillStyle = '#f8fafc';
-  ctx.textAlign = 'left';
-  ctx.textBaseline = 'middle';
-  ctx.fillText(label, x0 + 34, 33, boxW - 48);
+    // Small crisp player silhouette head+shoulders inside pill or badge text
+    if (badge) {
+      ctx.fillStyle = '#0b1018';
+      ctx.font = '800 22px "Chakra Petch", sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(badge, x0 + 31, 39);
+    } else {
+      ctx.fillStyle = '#0b1018';
+      ctx.beginPath();
+      ctx.arc(x0 + 31, 30, 6.5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.beginPath();
+      ctx.arc(x0 + 31, 46, 10, Math.PI, 0);
+      ctx.fill();
+    }
+
+    ctx.fillStyle = '#fef08a';
+    ctx.font = '700 28px "Chakra Petch", sans-serif';
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(label, x0 + 66, 39, boxW - 80);
+  } else {
+    ctx.fillStyle = accentHex;
+    ctx.beginPath();
+    ctx.arc(x0 + 18, 38, 6, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.fillStyle = '#e2e8f0';
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(label, x0 + 34, 39, boxW - 48);
+  }
 
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
@@ -536,7 +573,7 @@ export function createNameTagSprite(name: string, accentHex: string): THREE.Spri
     depthWrite: false,
   });
   const sprite = new THREE.Sprite(mat);
-  sprite.scale.set(2.35, 0.58, 1);
-  sprite.renderOrder = 10;
+  sprite.scale.set(isHuman ? 2.9 : 2.25, isHuman ? 0.69 : 0.54, 1);
+  sprite.renderOrder = isHuman ? 12 : 9;
   return sprite;
 }

@@ -232,6 +232,7 @@ export class KartEngine {
   // Global player slot indices assigned to THIS device (e.g. [0] or [1, 2] or [0,1,2,3])
   private localSlots: number[] = [0];
   private localKartIndices: number[] = [0];
+  private globalHumanCount = 1;
 
   // Optional native Bluetooth / Nearby Connections live peer sync
   private syncClient: LocalSyncClient | null = null;
@@ -539,6 +540,7 @@ export class KartEngine {
     const startSample = this.samples[0];
     const rosterCount = isTT ? 1 : 6;
     const localSet = new Set(this.localSlots);
+    this.globalHumanCount = isTT ? 1 : Math.max(md.totalPlayers, this.localSlots.length);
 
     for (let i = 0; i < rosterCount; i++) {
       const isLocalHuman = localSet.has(i);
@@ -595,8 +597,11 @@ export class KartEngine {
       // Floating pseudo badge above rivals & other players (keep P1's own camera uncluttered in solo mode)
       const hideTagForOwnSolo = !isTT && this.localSlots.length === 1 && isLocalHuman && i === this.localSlots[0];
       if (!isTT && !hideTagForOwnSolo) {
-        const tag = createNameTagSprite(name, paint.hex);
-        tag.position.set(0, 2.55, 0);
+        const tag = createNameTagSprite(name, paint.hex, {
+          isHuman: isGlobalHuman,
+          badgeLabel: isGlobalHuman ? `J${i + 1}` : undefined,
+        });
+        tag.position.set(0, isGlobalHuman ? 2.8 : 2.55, 0);
         rig.root.add(tag);
         rig.nameTag = tag;
       }
@@ -2580,6 +2585,7 @@ export class KartEngine {
     const primarySlot = this.localSlots[0] ?? 0;
     const minimapRacers: MinimapRacer[] = this.karts.map((k) => {
       const pt = this.toMap(k.x, k.z);
+      const isGlobalHuman = k.playerSlot < this.globalHumanCount || localSet.has(k.playerSlot);
       return {
         id: k.id,
         x: pt.x,
@@ -2587,6 +2593,8 @@ export class KartEngine {
         color: k.paintHex,
         isLocal: localSet.has(k.playerSlot),
         isPrimary: k.playerSlot === primarySlot,
+        isHuman: isGlobalHuman,
+        humanLabel: isGlobalHuman ? `J${k.playerSlot + 1}` : undefined,
       };
     });
     const hudKey = huds
