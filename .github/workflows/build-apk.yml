@@ -162,7 +162,12 @@ jobs:
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           set -euo pipefail
-          if [ -n "${ANDROID_KEYSTORE_BASE64:-}" ] && [ -n "${ANDROID_KEYSTORE_PASSWORD:-}" ] && [ -n "${ANDROID_KEY_ALIAS:-}" ] && [ -n "${ANDROID_KEY_PASSWORD:-}" ]; then
+          HAS_B64=$([ -n "${ANDROID_KEYSTORE_BASE64:-}" ] && echo "OK" || echo "MANQUANT")
+          HAS_SPW=$([ -n "${ANDROID_KEYSTORE_PASSWORD:-}" ] && echo "OK" || echo "MANQUANT")
+          HAS_ALS=$([ -n "${ANDROID_KEY_ALIAS:-}" ] && echo "OK" || echo "MANQUANT")
+          HAS_KPW=$([ -n "${ANDROID_KEY_PASSWORD:-}" ] && echo "OK" || echo "MANQUANT")
+          echo "Secrets détectés — BASE64:$HAS_B64 STORE_PWD:$HAS_SPW ALIAS:$HAS_ALS KEY_PWD:$HAS_KPW"
+          if [ "$HAS_B64" = "OK" ] && [ "$HAS_SPW" = "OK" ] && [ "$HAS_ALS" = "OK" ] && [ "$HAS_KPW" = "OK" ]; then
             KS_PATH="$RUNNER_TEMP/kartouche-release.jks"
             printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d '[:space:]' | base64 -d > "$KS_PATH"
             chmod 600 "$KS_PATH"
@@ -171,7 +176,7 @@ jobs:
             echo "Clé de signature fixe détectée — compilation signée release activée."
           else
             echo "SIGNING_MODE=debug" >> "$GITHUB_ENV"
-            echo "Aucun secret de signature trouvé — compilation debug (non signée fixement)."
+            echo "Au moins un secret de signature manque — compilation debug (non signée fixement)."
           fi
 
       - name: Build Android APK
@@ -206,6 +211,8 @@ jobs:
             cp android/app/build/outputs/apk/debug/app-debug.apk "$OUT_NAME"
             IS_SIGNED="false"
           fi
+          export APK_FILENAME="$OUT_NAME"
+          export APK_SIGNED="$IS_SIGNED"
           echo "APK_FILENAME=$OUT_NAME" >> "$GITHUB_ENV"
           echo "APK_SIGNED=$IS_SIGNED" >> "$GITHUB_ENV"
 
@@ -259,12 +266,12 @@ jobs:
       - name: Write summary
         if: always()
         run: |
-          if [ -n "${APK_FILENAME:-}" ] && [ -f "${APK_FILENAME:-}" ]; then
+          if [ -n "${APK_FILENAME:-}" ] && [ -f "${APK_FILENAME:-}" ] && [ -f version.json ]; then
             echo "### APK prêt à télécharger (${APK_FILENAME})" >> "$GITHUB_STEP_SUMMARY"
             if [ "${APK_SIGNED:-false}" = "true" ]; then
               echo "Signature fixe active : les mises à jour Wi-Fi vérifieront l'empreinte SHA-256 et le certificat." >> "$GITHUB_STEP_SUMMARY"
             else
-              echo "Mode debug (secrets de signature non encore configurés). Consultez **PACKAGING.md** pour activer la signature fixe." >> "$GITHUB_STEP_SUMMARY"
+              echo "Mode debug (au moins un secret de signature manquant). Consultez l'étape **Prepare signing keystore** pour voir lequel manque." >> "$GITHUB_STEP_SUMMARY"
             fi
           else
             echo "### Échec de génération de l'APK" >> "$GITHUB_STEP_SUMMARY"
