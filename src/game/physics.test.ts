@@ -80,12 +80,16 @@ test('multi-device allocation splits 4 players across 3 phones cleanly on chosen
   assert.deepEqual(layout2Phones[1].playerSlots, [2, 3]);
 });
 
-test('combined vehicle + character stats differentiate heavy tanks from light drifters', () => {
+test('characters are purely cosmetic while vehicles differentiate heavy tanks from light drifters', () => {
+  const mayaFalcon = computeCombinedStats('falcon', 'maya');
+  for (const ch of CHARACTERS) {
+    assert.deepEqual(computeCombinedStats('falcon', ch.id), mayaFalcon, `Character ${ch.id} must not alter stats`);
+  }
   const heavyTank = computeCombinedStats('titan-quad', 'rex');
   const lightMoto = computeCombinedStats('viper-moto', 'zoe');
   assert.ok(heavyTank.weight > lightMoto.weight + 4);
-  assert.ok(lightMoto.handling > heavyTank.handling + 4);
-  assert.ok(lightMoto.drift > heavyTank.drift + 4);
+  assert.ok(lightMoto.handling > heavyTank.handling + 3);
+  assert.ok(lightMoto.drift > heavyTank.drift + 2);
 });
 
 test('mass-weighted collision pushes light moto farther than heavy quad', () => {

@@ -32,7 +32,7 @@ import {
   stepKartPhysics,
 } from './physics';
 import { buildCircuitScene, type SceneAssets } from './sceneBuilder';
-import { createNameTagSprite } from './textures';
+import { createNameTagSprite, createSoftParticleTexture } from './textures';
 import {
   buildTrackSamples,
   computeMinimapPoints,
@@ -138,6 +138,7 @@ const MAX_PARTICLES = 220;
 const _dummy = new THREE.Object3D();
 const _tmpCamPos = new THREE.Vector3();
 const _tmpLook = new THREE.Vector3();
+const _tmpSunDir = new THREE.Vector3();
 const _tmpColor = new THREE.Color();
 
 function makeEmptyTouch(): TouchPadState {
@@ -202,13 +203,19 @@ function disposeSceneHierarchy(scene: THREE.Scene): void {
         const rec = m as unknown as Record<string, unknown>;
         ['map', 'bumpMap', 'roughnessMap', 'metalnessMap', 'emissiveMap'].forEach((k) => {
           const t = rec[k];
-          if (t instanceof THREE.Texture) t.dispose();
+          if (t instanceof THREE.Texture && !t.userData?.shared) t.dispose();
         });
         m.dispose();
       }
     } else if (obj instanceof THREE.Sprite) {
-      obj.material.map?.dispose();
+      if (obj.material.map && !obj.material.map.userData?.shared) {
+        obj.material.map.dispose();
+      }
       obj.material.dispose();
+    } else if (obj instanceof THREE.Points) {
+      obj.geometry?.dispose();
+      const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+      mats.forEach((m) => m?.dispose());
     }
   });
 }
@@ -256,7 +263,12 @@ export class KartEngine {
   private shockwaves: ShockwaveRing[] = [];
   private rng: () => number = Math.random;
 
-  private particleInst!: THREE.InstancedMesh;
+  private particlePoints!: THREE.Points;
+  private particlePosAttr!: THREE.BufferAttribute;
+  private particleColAttr!: THREE.BufferAttribute;
+  private particleSizeAttr!: THREE.BufferAttribute;
+  private particleAlphaAttr!: THREE.BufferAttribute;
+  private particleTex!: THREE.CanvasTexture;
   private particles: Particle[] = [];
   private particleCursor = 0;
 
@@ -350,11 +362,11 @@ export class KartEngine {
     });
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 0.96;
+    this.renderer.toneMappingExposure = 1.0;
     const maxDpr = this.isSoftwareGl ? 1 : this.isCoarsePointer ? 1.5 : 2;
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, maxDpr));
-    this.renderer.shadowMap.enabled = !this.isSoftwareGl && !this.isCoarsePointer;
-    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.shadowMap.enabled = !this.isSoftwareGl;
+    this.renderer.shadowMap.type = this.isCoarsePointer ? THREE.PCFShadowMap : THREE.PCFSoftShadowMap;
     this.renderer.setSize(container.clientWidth || 1280, container.clientHeight || 720);
     container.appendChild(this.renderer.domElement);
 
@@ -502,22 +514,73 @@ export class KartEngine {
       this.sceneAssets = buildCircuitScene(this.scene, this.renderer, this.circuit, this.samples, this.isSoftwareGl);
     }
 
-    // Pooled instanced particle system
-    const pGeo = new THREE.BoxGeometry(1, 1, 1);
-    const pMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
-    this.particleInst = new THREE.InstancedMesh(pGeo, pMat, MAX_PARTICLES);
-    this.particleInst.frustumCulled = false;
+    // Pooled soft billboarded radial sprite particle system (never spawns opaque blocky squares!)
+    if (!this.particleTex) {
+      this.particleTex = createSoftParticleTexture();
+    }
+    const pGeo = new THREE.BufferGeometry();
+    const posArr = new Float32Array(MAX_PARTICLES * 3);
+    const colArr = new Float32Array(MAX_PARTICLES * 3);
+    const sizeArr = new Float32Array(MAX_PARTICLES);
+    const alphaArr = new Float32Array(MAX_PARTICLES);
     this.particles.forEach((p, idx) => {
       p.active = false;
-      _dummy.position.set(0, -999, 0);
-      _dummy.scale.setScalar(0.001);
-      _dummy.updateMatrix();
-      this.particleInst.setMatrixAt(idx, _dummy.matrix);
-      this.particleInst.setColorAt(idx, p.color);
+      posArr[idx * 3] = 0;
+      posArr[idx * 3 + 1] = -999;
+      posArr[idx * 3 + 2] = 0;
+      colArr[idx * 3] = 1;
+      colArr[idx * 3 + 1] = 1;
+      colArr[idx * 3 + 2] = 1;
+      sizeArr[idx] = 0;
+      alphaArr[idx] = 0;
     });
-    this.particleInst.instanceMatrix.needsUpdate = true;
-    if (this.particleInst.instanceColor) this.particleInst.instanceColor.needsUpdate = true;
-    this.scene.add(this.particleInst);
+    this.particlePosAttr = new THREE.BufferAttribute(posArr, 3);
+    this.particleColAttr = new THREE.BufferAttribute(colArr, 3);
+    this.particleSizeAttr = new THREE.BufferAttribute(sizeArr, 1);
+    this.particleAlphaAttr = new THREE.BufferAttribute(alphaArr, 1);
+    pGeo.setAttribute('position', this.particlePosAttr);
+    pGeo.setAttribute('aColor', this.particleColAttr);
+    pGeo.setAttribute('aSize', this.particleSizeAttr);
+    pGeo.setAttribute('aAlpha', this.particleAlphaAttr);
+    const pMat = new THREE.ShaderMaterial({
+      uniforms: {
+        uMap: { value: this.particleTex },
+        uScale: { value: (this.renderer.domElement.height || 720) * 0.55 },
+      },
+      vertexShader: `
+        attribute vec3 aColor;
+        attribute float aSize;
+        attribute float aAlpha;
+        uniform float uScale;
+        varying vec3 vColor;
+        varying float vAlpha;
+        void main() {
+          vColor = aColor;
+          vAlpha = aAlpha;
+          vec4 mv = modelViewMatrix * vec4(position, 1.0);
+          gl_Position = projectionMatrix * mv;
+          gl_PointSize = aAlpha > 0.001 ? clamp(aSize * uScale / max(1.0, -mv.z), 2.0, 56.0) : 0.0;
+        }
+      `,
+      fragmentShader: `
+        uniform sampler2D uMap;
+        varying vec3 vColor;
+        varying float vAlpha;
+        void main() {
+          vec4 tex = texture2D(uMap, gl_PointCoord);
+          float a = tex.a * vAlpha;
+          if (a < 0.02) discard;
+          gl_FragColor = vec4(vColor * tex.rgb, a);
+        }
+      `,
+      transparent: true,
+      depthWrite: false,
+      blending: THREE.NormalBlending,
+    });
+    this.particlePoints = new THREE.Points(pGeo, pMat);
+    this.particlePoints.frustumCulled = false;
+    this.particlePoints.renderOrder = 8;
+    this.scene.add(this.particlePoints);
 
     // Resolve which human slots belong to THIS device
     const isTT = this.mode === 'time-trial';
@@ -928,6 +991,12 @@ export class KartEngine {
     const w = this.container.clientWidth || 1280;
     const h = this.container.clientHeight || 720;
     this.renderer.setSize(w, h);
+    if (this.particlePoints) {
+      const mat = this.particlePoints.material as THREE.ShaderMaterial;
+      if (mat.uniforms?.uScale) {
+        mat.uniforms.uScale.value = h * 0.55;
+      }
+    }
     if (!this.disposed && this.scene) {
       this.renderViewports();
     }
@@ -1427,10 +1496,39 @@ export class KartEngine {
       this.sceneAssets.boostPadTex.offset.y -= clampedDt * 1.8;
     }
     if (this.sceneAssets.animatedWater) {
-      this.sceneAssets.animatedWater.position.y = -0.32 + Math.sin(now * 0.0022) * 0.16;
+      const wMesh = this.sceneAssets.animatedWater;
+      if (wMesh.userData.baseY === undefined) {
+        wMesh.userData.baseY = wMesh.position.y;
+      }
+      const baseY = wMesh.userData.baseY as number;
+      wMesh.position.y = baseY + Math.sin(now * 0.0022) * (baseY < -1 ? 0.08 : 0.14);
+      const wMat = wMesh.material as THREE.MeshPhysicalMaterial | THREE.MeshStandardMaterial;
+      const isLava = this.circuit.biome === 'volcano';
+      const uSpeed = isLava ? 0.018 : 0.032;
+      const vSpeed = isLava ? 0.012 : 0.022;
+      if (wMat.map) {
+        wMat.map.offset.x = (wMat.map.offset.x + clampedDt * uSpeed) % 1;
+        wMat.map.offset.y = (wMat.map.offset.y + clampedDt * vSpeed) % 1;
+      }
+      if ('bumpMap' in wMat && wMat.bumpMap) {
+        wMat.bumpMap.offset.x = (wMat.bumpMap.offset.x - clampedDt * uSpeed * 0.65) % 1;
+        wMat.bumpMap.offset.y = (wMat.bumpMap.offset.y + clampedDt * vSpeed * 0.8) % 1;
+      }
     }
     if (this.sceneAssets.cloudGroup) {
       this.sceneAssets.cloudGroup.rotation.y += clampedDt * 0.008;
+    }
+    if (this.sceneAssets.sunLight && this.sceneAssets.sunLight.castShadow && this.karts.length > 0) {
+      const focusKart = this.karts[this.localKartIndices[0]] ?? this.karts[0];
+      _tmpSunDir.set(...this.circuit.sunPos).normalize();
+      const sLight = this.sceneAssets.sunLight;
+      sLight.target.position.set(focusKart.x, focusKart.y, focusKart.z);
+      sLight.position.set(
+        focusKart.x + _tmpSunDir.x * 125,
+        focusKart.y + Math.max(55, _tmpSunDir.y * 125),
+        focusKart.z + _tmpSunDir.z * 125
+      );
+      sLight.target.updateMatrixWorld();
     }
 
     if (this.phase === 'title') {
@@ -2240,6 +2338,10 @@ export class KartEngine {
 
   private updateParticles(dt: number): void {
     let anyChange = false;
+    const pos = this.particlePosAttr.array as Float32Array;
+    const col = this.particleColAttr.array as Float32Array;
+    const sz = this.particleSizeAttr.array as Float32Array;
+    const al = this.particleAlphaAttr.array as Float32Array;
     for (let i = 0; i < MAX_PARTICLES; i++) {
       const p = this.particles[i];
       if (!p.active) continue;
@@ -2247,26 +2349,30 @@ export class KartEngine {
       p.life -= dt;
       if (p.life <= 0) {
         p.active = false;
-        _dummy.position.set(0, -999, 0);
-        _dummy.scale.setScalar(0.001);
+        pos[i * 3 + 1] = -999;
+        sz[i] = 0;
+        al[i] = 0;
       } else {
-        p.vy -= 12 * dt;
+        p.vy -= 10.5 * dt;
         p.x += p.vx * dt;
         p.y += p.vy * dt;
         p.z += p.vz * dt;
         const frac = p.life / p.maxLife;
-        _dummy.position.set(p.x, p.y, p.z);
-        _dummy.scale.setScalar(p.size * frac);
-        _dummy.rotation.set(p.life * 4, p.life * 3, 0);
-        _tmpColor.copy(p.color);
-        this.particleInst.setColorAt(i, _tmpColor);
+        pos[i * 3] = p.x;
+        pos[i * 3 + 1] = p.y;
+        pos[i * 3 + 2] = p.z;
+        col[i * 3] = p.color.r;
+        col[i * 3 + 1] = p.color.g;
+        col[i * 3 + 2] = p.color.b;
+        sz[i] = p.size * (0.65 + (1 - frac) * 0.75) * 1.1;
+        al[i] = Math.min(0.82, frac * 0.92);
       }
-      _dummy.updateMatrix();
-      this.particleInst.setMatrixAt(i, _dummy.matrix);
     }
     if (anyChange) {
-      this.particleInst.instanceMatrix.needsUpdate = true;
-      if (this.particleInst.instanceColor) this.particleInst.instanceColor.needsUpdate = true;
+      this.particlePosAttr.needsUpdate = true;
+      this.particleColAttr.needsUpdate = true;
+      this.particleSizeAttr.needsUpdate = true;
+      this.particleAlphaAttr.needsUpdate = true;
     }
   }
 
@@ -2320,19 +2426,30 @@ export class KartEngine {
         w.rotation.x = -k.wheelSpin;
       });
 
-      // Boost flames + additive bloom glow halos!
+      // Multi-layer organic boost flames + boost-tier color shifts!
       const showFlame = k.boostTimer > 0 || k.starTimer > 0 || k.bulletTimer > 0;
       rig.flameLeft.visible = showFlame;
       rig.flameRight.visible = showFlame;
       rig.flameGlowLeft.visible = showFlame;
       rig.flameGlowRight.visible = showFlame;
       if (showFlame) {
-        const flicker = 0.85 + Math.sin(now * 0.055 + i) * 0.32;
-        rig.flameLeft.scale.set(1, flicker, 1);
-        rig.flameRight.scale.set(1, flicker, 1);
-        const gs = 1.65 + Math.sin(now * 0.04 + i) * 0.35;
+        const flicker = 0.8 + Math.sin(now * 0.068 + i * 2.1) * 0.24 + Math.cos(now * 0.11 + i) * 0.12;
+        const widthPulse = 0.9 + Math.sin(now * 0.052 + i) * 0.14;
+        rig.flameLeft.scale.set(widthPulse, flicker, widthPulse);
+        rig.flameRight.scale.set(widthPulse, flicker * 0.96, widthPulse);
+        const gs = 1.48 + Math.sin(now * 0.045 + i) * 0.28;
         rig.flameGlowLeft.scale.set(gs, gs, 1);
         rig.flameGlowRight.scale.set(gs, gs, 1);
+        if (k.starTimer > 0) {
+          rig.flameOuterMat.color.setHSL((now * 0.005 + i * 0.2) % 1, 1.0, 0.58);
+          rig.flameGlowMat.color.setHSL((now * 0.005 + i * 0.2) % 1, 1.0, 0.62);
+        } else if (k.bulletTimer > 0) {
+          rig.flameOuterMat.color.set('#38bdf8');
+          rig.flameGlowMat.color.set('#00e5ff');
+        } else {
+          rig.flameOuterMat.color.set('#ff6b00');
+          rig.flameGlowMat.color.set('#ffaa33');
+        }
       }
 
       rig.shieldDome.visible = k.shieldTimer > 0;
@@ -2397,8 +2514,9 @@ export class KartEngine {
       _tmpLook.set(k.x, k.y + 1.2, k.z);
     } else {
       // Dynamic low-angle Mario Kart 8 Deluxe chase camera!
-      const back = this.cameraMode === 'close' ? 7.8 : this.cameraMode === 'high' ? 14.0 : 10.6;
-      const height = this.cameraMode === 'close' ? 3.55 : this.cameraMode === 'high' ? 9.2 : 4.4;
+      const isSplit = this.localKartIndices.length >= 2;
+      const back = (this.cameraMode === 'close' ? 7.8 : this.cameraMode === 'high' ? 14.0 : 10.6) + (isSplit ? 0.8 : 0);
+      const height = (this.cameraMode === 'close' ? 3.55 : this.cameraMode === 'high' ? 9.2 : 4.4) + (isSplit ? 0.55 : 0);
       const boostExtra = k.boostTimer > 0 || k.starTimer > 0 || k.bulletTimer > 0 ? 1.6 : 0;
       const camYaw = k.heading + (k.drifting ? k.driftDir * 0.15 : 0);
 
@@ -2694,6 +2812,7 @@ export class KartEngine {
     this.sharedBombFuseMat.dispose();
     this.sharedIceOrbGeo.dispose();
     this.sharedIceOrbMat.dispose();
+    this.particleTex?.dispose();
     this.envTex.dispose();
     this.renderer.dispose();
     if (this.renderer.domElement.parentNode === this.container) {

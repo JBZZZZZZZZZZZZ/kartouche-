@@ -67,7 +67,6 @@ export interface CharacterDef {
   suitHex: string;
   visorHex: string;
   crestStyle: 'none' | 'fin' | 'horns' | 'wings' | 'stripe';
-  modifiers: Partial<StatBlock>; // -2..+2 applied on top of vehicle stats
 }
 
 export interface KartChassisDef {

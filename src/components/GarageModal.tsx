@@ -179,14 +179,14 @@ export const GarageModal: React.FC<GarageModalProps> = ({
             </div>
           </div>
 
-          {/* Combined live stat readout (Vehicle + Character) */}
+          {/* Vehicle live stat readout (characters are purely cosmetic) */}
           <div className="rounded-xl border border-white/12 bg-[#0b1018] p-4">
             <div className="mb-3 flex items-center justify-between text-xs">
               <span className="font-bold text-slate-200">
-                Stats combinées ({activeCfg.name})
+                Stats du véhicule ({activeCfg.name})
               </span>
               <span className="text-[11px] text-slate-400">
-                Véhicule + bonus du pilote (sur 12)
+                Sur 10 · pilotes cosmétiques
               </span>
             </div>
             <div className="grid grid-cols-2 gap-x-6 gap-y-2.5 sm:grid-cols-3">
@@ -194,12 +194,12 @@ export const GarageModal: React.FC<GarageModalProps> = ({
                 <div key={key} className="space-y-1">
                   <div className="flex justify-between text-[11px] text-slate-300">
                     <span>{label}</span>
-                    <span className="font-mono-num font-bold text-white">{combined[key]}/12</span>
+                    <span className="font-mono-num font-bold text-white">{combined[key]}/10</span>
                   </div>
                   <div className="h-2 w-full overflow-hidden rounded-full bg-white/10">
                     <div
                       className={`h-full transition-all duration-150 ${color}`}
-                      style={{ width: `${Math.min(100, (combined[key] / 12) * 100)}%` }}
+                      style={{ width: `${Math.min(100, (combined[key] / 10) * 100)}%` }}
                     />
                   </div>
                 </div>
@@ -207,25 +207,12 @@ export const GarageModal: React.FC<GarageModalProps> = ({
             </div>
           </div>
 
-          {/* Character Roster (8 drivers with stat modifiers) */}
+          {/* Character Roster (8 purely cosmetic drivers) */}
           <div className="space-y-2.5">
-            <h3 className="text-xs font-bold text-slate-300">Pilotes (bonus de statistiques)</h3>
+            <h3 className="text-xs font-bold text-slate-300">Pilotes (apparence & couleur uniquement)</h3>
             <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
               {CHARACTERS.map((ch) => {
                 const selected = activeCfg.characterId === ch.id;
-                const modChips = Object.entries(ch.modifiers)
-                  .filter(([, v]) => v !== 0 && v !== undefined)
-                  .map(([k, v]) => {
-                    const short: Record<string, string> = {
-                      topSpeed: 'VIT',
-                      accel: 'ACC',
-                      handling: 'MAN',
-                      drift: 'DRF',
-                      weight: 'PDS',
-                      offroad: 'HP',
-                    };
-                    return `${short[k] ?? k} ${v! > 0 ? '+' : ''}${v}`;
-                  });
 
                 return (
                   <button
@@ -241,26 +228,19 @@ export const GarageModal: React.FC<GarageModalProps> = ({
                     <div className="flex w-full items-center justify-between gap-2">
                       <div className="flex items-center gap-2">
                         <span
-                          className="h-5 w-5 rounded-full border border-white/30 shrink-0"
+                          className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full border border-white/40"
                           style={{ backgroundColor: ch.suitHex }}
-                        />
+                        >
+                          <span
+                            className="h-2.5 w-2.5 rounded-full border border-white/50"
+                            style={{ backgroundColor: ch.helmetHex }}
+                          />
+                        </span>
                         <span className="font-display text-sm font-bold text-white">{ch.name}</span>
                       </div>
                       {selected && <Check className="h-4 w-4 text-amber-400 shrink-0" />}
                     </div>
-                    <span className="mt-1 text-[11px] text-slate-400">{ch.role}</span>
-                    <div className="mt-2 flex flex-wrap gap-1 font-mono-num text-[10px]">
-                      {modChips.slice(0, 4).map((txt) => (
-                        <span
-                          key={txt}
-                          className={`rounded px-1.5 py-0.5 ${
-                            txt.includes('+') ? 'bg-emerald-500/15 text-emerald-300' : 'bg-rose-500/15 text-rose-300'
-                          }`}
-                        >
-                          {txt}
-                        </span>
-                      ))}
-                    </div>
+                    <span className="mt-1.5 text-[11px] text-slate-400">{ch.role}</span>
                   </button>
                 );
               })}

@@ -29,14 +29,6 @@ const STAT_LABELS: { key: keyof StatBlock; label: string; color: string }[] = [
   { key: 'offroad', label: 'Hors-piste', color: 'bg-lime-400' },
 ];
 
-const SHORT_STAT: Record<string, string> = {
-  topSpeed: 'VIT',
-  accel: 'ACC',
-  handling: 'MAN',
-  drift: 'DRF',
-  weight: 'PDS',
-  offroad: 'HP',
-};
 
 interface SplitPlayerHalfProps {
   career: CareerSave;
@@ -522,9 +514,6 @@ export const PreRaceSelectModal: React.FC<PreRaceSelectModalProps> = ({
             <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
               {CHARACTERS.map((ch) => {
                 const selected = activeCfg.characterId === ch.id;
-                const modChips = Object.entries(ch.modifiers)
-                  .filter(([, v]) => v !== 0 && v !== undefined)
-                  .map(([k, v]) => `${SHORT_STAT[k] ?? k} ${v! > 0 ? '+' : ''}${v}`);
 
                 return (
                   <button
@@ -553,18 +542,6 @@ export const PreRaceSelectModal: React.FC<PreRaceSelectModalProps> = ({
                       {selected && <Check className="h-4 w-4 shrink-0 text-amber-400" />}
                     </div>
                     <span className="mt-1.5 text-[11px] font-medium text-slate-300">{ch.role}</span>
-                    <div className="mt-2 flex flex-wrap gap-1 font-mono-num text-[10px]">
-                      {modChips.slice(0, 4).map((txt) => (
-                        <span
-                          key={txt}
-                          className={`rounded px-1.5 py-0.5 ${
-                            txt.includes('+') ? 'bg-emerald-500/15 text-emerald-300' : 'bg-rose-500/15 text-rose-300'
-                          }`}
-                        >
-                          {txt}
-                        </span>
-                      ))}
-                    </div>
                   </button>
                 );
               })}
@@ -658,8 +635,8 @@ export const PreRaceSelectModal: React.FC<PreRaceSelectModalProps> = ({
 
           <div className="rounded-xl border border-white/12 bg-[#0b1018] p-3">
             <div className="mb-2 flex items-center justify-between text-[11px]">
-              <span className="font-bold text-slate-200">Stats combinées ({activeCfg.name || `J${slotIndex + 1}`})</span>
-              <span className="text-slate-400">Sur 12</span>
+              <span className="font-bold text-slate-200">Stats du véhicule ({activeCfg.name || `J${slotIndex + 1}`})</span>
+              <span className="text-slate-400">Sur 10 · pilotes cosmétiques</span>
             </div>
             <div className="grid grid-cols-3 gap-x-4 gap-y-1.5 sm:grid-cols-6">
               {STAT_LABELS.map(({ key, label, color }) => (
@@ -671,7 +648,7 @@ export const PreRaceSelectModal: React.FC<PreRaceSelectModalProps> = ({
                   <div className="h-1.5 w-full overflow-hidden rounded-full bg-white/10">
                     <div
                       className={`h-full transition-all duration-150 ${color}`}
-                      style={{ width: `${Math.min(100, (combined[key] / 12) * 100)}%` }}
+                      style={{ width: `${Math.min(100, (combined[key] / 10) * 100)}%` }}
                     />
                   </div>
                 </div>

@@ -1,4 +1,4 @@
-import { getCharacterById, getKartById } from './catalog';
+import { getKartById } from './catalog';
 import type { CircuitDef, DeviceSeat, MinimapPoint, MultiDeviceConfig, StatBlock } from './types';
 
 export interface Vec3 {
@@ -240,17 +240,15 @@ export function calculateTrackDistance(samples: TrackSample[]): number {
   return total;
 }
 
-export function computeCombinedStats(kartId: string, characterId: string): StatBlock {
+export function computeCombinedStats(kartId: string, _characterId?: string): StatBlock {
   const v = getKartById(kartId).stats;
-  const m = getCharacterById(characterId).modifiers;
-  const clamp = (n: number) => Math.max(1, Math.min(12, Math.round(n)));
   return {
-    topSpeed: clamp(v.topSpeed + (m.topSpeed ?? 0)),
-    accel: clamp(v.accel + (m.accel ?? 0)),
-    handling: clamp(v.handling + (m.handling ?? 0)),
-    drift: clamp(v.drift + (m.drift ?? 0)),
-    weight: clamp(v.weight + (m.weight ?? 0)),
-    offroad: clamp(v.offroad + (m.offroad ?? 0)),
+    topSpeed: v.topSpeed,
+    accel: v.accel,
+    handling: v.handling,
+    drift: v.drift,
+    weight: v.weight,
+    offroad: v.offroad,
   };
 }
 

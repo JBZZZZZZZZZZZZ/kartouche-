@@ -70,6 +70,7 @@ export function buildBattleArenaScene(
   sunLight.shadow.camera.bottom = -85;
   sunLight.shadow.bias = -0.0005;
   scene.add(sunLight);
+  scene.add(sunLight.target);
 
   const rim = new THREE.DirectionalLight('#ffbe0b', 0.62);
   rim.position.set(-90, 58, 100);

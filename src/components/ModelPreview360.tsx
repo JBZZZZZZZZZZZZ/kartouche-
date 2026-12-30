@@ -1,8 +1,10 @@
 import React, { useEffect, useRef } from 'react';
 import * as THREE from 'three';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { Rotate3d } from 'lucide-react';
 import { getCharacterById, getCharacterPaint } from '../game/catalog';
 import { buildCharacterPreviewRig, buildCompositeKartRig } from '../game/kartBuilder';
+import { createCheckeredTurntableTexture } from '../game/textures';
 
 interface ModelPreview360Props {
   mode: 'character' | 'vehicle';
@@ -82,32 +84,39 @@ export const ModelPreview360: React.FC<ModelPreview360Props> = ({
     const scene = new THREE.Scene();
     sceneRef.current = scene;
 
+    // Procedural studio PMREM reflections so helmets, clearcoat paint & alloy rims sparkle!
+    const pmrem = new THREE.PMREMGenerator(renderer);
+    const envTex = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+    scene.environment = envTex;
+    pmrem.dispose();
+
     const camera = new THREE.PerspectiveCamera(34, width / height, 0.1, 40);
     cameraRef.current = camera;
 
-    // Studio 3-point lighting for crisp toyetic specular clearcoat
-    const hemi = new THREE.HemisphereLight('#f0f9ff', '#1e293b', 1.35);
+    // Crisp balanced Mario Kart showroom 3-point lighting (rich paint, zero whiteout!)
+    const hemi = new THREE.HemisphereLight('#e2f2ff', '#273449', 0.92);
     scene.add(hemi);
 
-    const key = new THREE.DirectionalLight('#fff8eb', 2.2);
-    key.position.set(4, 6, 5);
+    const key = new THREE.DirectionalLight('#fff6e5', 1.75);
+    key.position.set(4.5, 6.5, 5.5);
     scene.add(key);
 
-    const rim = new THREE.DirectionalLight('#38bdf8', 1.1);
-    rim.position.set(-4, 3, -5);
+    const rim = new THREE.DirectionalLight('#38bdf8', 1.05);
+    rim.position.set(-4.5, 3.2, -5);
     scene.add(rim);
 
-    const fill = new THREE.DirectionalLight('#fde68a', 0.65);
+    const fill = new THREE.DirectionalLight('#fde68a', 0.45);
     fill.position.set(0, -1, 4);
     scene.add(fill);
 
-    // Sleek glowing turntable pedestal
+    // Sleek textured showroom turntable pedestal
+    const turntableTex = createCheckeredTurntableTexture();
     const pedestalBase = new THREE.Mesh(
-      new THREE.CylinderGeometry(1.75, 1.9, 0.14, 36),
+      new THREE.CylinderGeometry(1.75, 1.9, 0.14, 42),
       new THREE.MeshStandardMaterial({
-        color: '#0f172a',
-        metalness: 0.72,
-        roughness: 0.28,
+        map: turntableTex,
+        metalness: 0.65,
+        roughness: 0.3,
       })
     );
     pedestalBase.position.y = -0.07;
@@ -116,11 +125,11 @@ export const ModelPreview360: React.FC<ModelPreview360Props> = ({
     const ringMat = new THREE.MeshBasicMaterial({
       color: '#f59e0b',
       transparent: true,
-      opacity: 0.85,
+      opacity: 0.9,
     });
     ringMatRef.current = ringMat;
     const pedestalRing = new THREE.Mesh(
-      new THREE.TorusGeometry(1.72, 0.04, 10, 48),
+      new THREE.TorusGeometry(1.72, 0.042, 10, 48),
       ringMat
     );
     pedestalRing.rotation.x = Math.PI / 2;
@@ -180,6 +189,8 @@ export const ModelPreview360: React.FC<ModelPreview360Props> = ({
       if (modelGroupRef.current) {
         disposeObjectSubtree(modelGroupRef.current);
       }
+      envTex.dispose();
+      turntableTex.dispose();
       renderer.dispose();
       rendererRef.current = null;
       sceneRef.current = null;
@@ -218,9 +229,9 @@ export const ModelPreview360: React.FC<ModelPreview360Props> = ({
       group.add(kartRig.root);
     }
 
-    // Reset slightly toward front 3/4 view when switching between character/vehicle step
-    yawRef.current = Math.PI * 0.78;
-    pitchRef.current = mode === 'character' ? 0.16 : 0.28;
+    // Heroic 3/4 front-side angle showcasing alloy rims, sidepods & expressive driver face!
+    yawRef.current = mode === 'character' ? Math.PI * 0.88 : Math.PI * 0.66;
+    pitchRef.current = mode === 'character' ? 0.16 : 0.27;
     renderOnceRef.current?.();
   }, [mode, characterId, kartId]);
 

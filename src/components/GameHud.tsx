@@ -354,13 +354,14 @@ export const GameHud: React.FC<GameHudProps> = React.memo(({
     compact = false,
     showItemButton = false,
     hud?: PlayerHudSnapshot,
-    rotated = false
+    rotated = false,
+    splitLayout = false
   ) => {
     const brakeOn = Boolean(activeBtns[`${localIdx}:brake`]);
     const joy = joystickPos[localIdx] ?? { x: 0, y: 0 };
-    const joySize = compact ? 'h-[96px] w-[96px]' : 'h-[132px] w-[132px]';
-    const knobSize = compact ? 'h-10 w-10' : 'h-12 w-12';
-    const knobShiftPx = compact ? 26 : 38;
+    const joySize = compact ? 'h-[92px] w-[92px]' : 'h-[132px] w-[132px]';
+    const knobSize = compact ? 'h-9 w-9' : 'h-12 w-12';
+    const knobShiftPx = compact ? 25 : 38;
     const itemMeta = hud?.item ? ITEM_META[hud.item] : null;
     const ItemIcon = itemMeta?.Icon;
     const canUseItem = Boolean(hud?.item && !hud.itemSpinning);
@@ -383,140 +384,155 @@ export const GameHud: React.FC<GameHudProps> = React.memo(({
         ? 'border-rose-400/80 shadow-[0_0_14px_rgba(251,113,133,0.45)]'
         : 'border-white/30';
 
+    const joystickEl = (
+      <div
+        role="application"
+        aria-label={`Joystick 360° de conduite joueur ${localIdx + 1}`}
+        onPointerDown={(e) => handleJoystickPointer(localIdx, e, rotated)}
+        onPointerMove={(e) => {
+          if (e.currentTarget.hasPointerCapture(e.pointerId)) handleJoystickPointer(localIdx, e, rotated);
+        }}
+        onPointerUp={(e) => handleJoystickPointer(localIdx, e, rotated)}
+        onPointerCancel={(e) => handleJoystickPointer(localIdx, e, rotated)}
+        onLostPointerCapture={(e) => handleJoystickPointer(localIdx, e, rotated)}
+        className={`touch-game relative flex ${joySize} items-center justify-center rounded-full border-2 bg-[#0b1018]/72 transition-shadow ${joyRingClass}`}
+      >
+        {/* Crosshair axes */}
+        <div aria-hidden="true" className="pointer-events-none absolute inset-x-4 h-[1.5px] bg-white/10" />
+        <div aria-hidden="true" className="pointer-events-none absolute inset-y-4 w-[1.5px] bg-white/10" />
+        {/* 4 directional ring guides */}
+        <ChevronUp
+          aria-hidden="true"
+          className={`pointer-events-none absolute top-1.5 h-4 w-4 transition-colors ${
+            pushingUp ? 'text-emerald-300' : 'text-white/40'
+          }`}
+        />
+        <ChevronDown
+          aria-hidden="true"
+          className={`pointer-events-none absolute bottom-1.5 h-4 w-4 transition-colors ${
+            pushingDown ? 'text-rose-300' : 'text-white/40'
+          }`}
+        />
+        <ChevronLeft
+          aria-hidden="true"
+          className={`pointer-events-none absolute left-1.5 h-4 w-4 transition-colors ${
+            pushingLeft ? 'text-cyan-300' : 'text-white/40'
+          }`}
+        />
+        <ChevronRight
+          aria-hidden="true"
+          className={`pointer-events-none absolute right-1.5 h-4 w-4 transition-colors ${
+            pushingRight ? 'text-cyan-300' : 'text-white/40'
+          }`}
+        />
+        {/* Movable 2D thumb knob */}
+        <div
+          aria-hidden="true"
+          style={{
+            transform: `translate(${(joy.x * knobShiftPx).toFixed(1)}px, ${(joy.y * knobShiftPx).toFixed(1)}px)`,
+            borderColor: driftTier > 0 ? undefined : pushingUp ? '#6ee7b7' : pushingDown ? '#fda4af' : colorHex,
+          }}
+          className={`pointer-events-none flex ${knobSize} items-center justify-center rounded-full border-2 shadow-lg transition-transform duration-75 ${
+            driftTier === 3
+              ? 'border-fuchsia-300 bg-fuchsia-400/85'
+              : driftTier === 2
+              ? 'border-amber-200 bg-amber-400/85'
+              : driftTier === 1
+              ? 'border-cyan-200 bg-cyan-400/85'
+              : 'bg-slate-900/92'
+          }`}
+        >
+          <span className="h-3 w-3 rounded-full bg-white/90" />
+        </div>
+      </div>
+    );
+
+    const brakeBtnEl = autoThrottle ? (
+      <button
+        type="button"
+        tabIndex={-1}
+        onPointerDown={(e) => {
+          e.preventDefault();
+          e.currentTarget.setPointerCapture(e.pointerId);
+          setCtrl(localIdx, 'brake', true);
+        }}
+        onPointerUp={() => setCtrl(localIdx, 'brake', false)}
+        onPointerCancel={() => setCtrl(localIdx, 'brake', false)}
+        onLostPointerCapture={() => setCtrl(localIdx, 'brake', false)}
+        aria-label={`Freiner ou reculer joueur ${localIdx + 1}`}
+        className={`touch-game flex ${compact ? 'h-10 px-2.5 text-[10px]' : 'h-[54px] px-4 text-xs'} items-center justify-center gap-1 rounded-xl border-2 font-bold transition-transform cursor-pointer ${
+          brakeOn
+            ? 'scale-95 border-rose-300 bg-rose-500 text-white'
+            : 'border-rose-400/65 bg-[#0b1018]/88 text-rose-200'
+        }`}
+      >
+        <ChevronDown className="h-3.5 w-3.5" />
+        <span>FREIN</span>
+      </button>
+    ) : null;
+
+    const itemBtnEl = showItemButton && mode !== 'time-trial' ? (
+      <button
+        type="button"
+        tabIndex={-1}
+        disabled={!canUseItem}
+        onPointerDown={(e) => {
+          e.preventDefault();
+          e.currentTarget.blur();
+          onTouch(localIdx, 'item', true);
+        }}
+        onPointerUp={() => onTouch(localIdx, 'item', false)}
+        onPointerCancel={() => onTouch(localIdx, 'item', false)}
+        aria-label={itemMeta ? `Utiliser ${itemMeta.label}` : 'Aucun objet'}
+        className={`touch-game relative flex ${compact ? 'h-14 min-w-[74px] px-2' : 'h-[66px] min-w-[96px] px-3.5'} flex-col items-center justify-center gap-0.5 rounded-2xl border-2 font-bold transition-transform cursor-pointer ${
+          hud?.itemSpinning
+            ? 'animate-pulse border-amber-300/80 bg-amber-500/20 text-amber-200'
+            : canUseItem
+            ? hud?.rearGuardActive
+              ? 'border-emerald-300 bg-emerald-500/28 text-white active:scale-95'
+              : 'border-amber-300 bg-amber-500/28 text-amber-100 active:scale-95'
+            : 'border-white/20 bg-[#0b1018]/78 text-slate-400'
+        }`}
+      >
+        {itemMeta && ItemIcon ? (
+          <>
+            <ItemIcon className={`${compact ? 'h-5 w-5' : 'h-7 w-7'} ${itemMeta.color}`} />
+            <span className="text-[9px] font-extrabold tracking-wide">{itemMeta.label}</span>
+            {(hud?.itemCharges ?? 0) > 1 && (
+              <span className="absolute -right-1.5 -top-1.5 rounded-full bg-orange-400 px-1.5 py-0.5 font-mono-num text-[9px] font-bold text-slate-950">
+                x{hud?.itemCharges}
+              </span>
+            )}
+          </>
+        ) : (
+          <span className="text-[10px] font-bold">{hud?.itemSpinning ? '…' : 'OBJET'}</span>
+        )}
+      </button>
+    ) : null;
+
+    if (splitLayout) {
+      // Split-screen: keep center 100% open over the kart — joystick left thumb, item (+ optional brake) right thumb!
+      return (
+        <div className="touch-game pointer-events-none flex w-full items-end justify-between gap-2 select-none">
+          <div className="pointer-events-auto flex flex-col items-start">{joystickEl}</div>
+          <div className="pointer-events-auto flex flex-col items-end gap-1.5 pb-1">
+            {brakeBtnEl}
+            {itemBtnEl}
+          </div>
+        </div>
+      );
+    }
+
     return (
       <div className="touch-game pointer-events-auto grid w-full grid-cols-[1fr_auto_1fr] items-end gap-2 select-none">
         {/* Left: compact FREIN button only when optional Auto-gaz mode is enabled */}
-        <div className="flex justify-start">
-          {autoThrottle && (
-            <button
-              type="button"
-              tabIndex={-1}
-              onPointerDown={(e) => {
-                e.preventDefault();
-                e.currentTarget.setPointerCapture(e.pointerId);
-                setCtrl(localIdx, 'brake', true);
-              }}
-              onPointerUp={() => setCtrl(localIdx, 'brake', false)}
-              onPointerCancel={() => setCtrl(localIdx, 'brake', false)}
-              onLostPointerCapture={() => setCtrl(localIdx, 'brake', false)}
-              aria-label={`Freiner ou reculer joueur ${localIdx + 1}`}
-              className={`touch-game flex ${compact ? 'h-12 px-3 text-[10px]' : 'h-[54px] px-4 text-xs'} items-center justify-center gap-1 rounded-xl border-2 font-bold transition-transform cursor-pointer ${
-                brakeOn
-                  ? 'scale-95 border-rose-300 bg-rose-500 text-white'
-                  : 'border-rose-400/65 bg-[#0b1018]/88 text-rose-200'
-              }`}
-            >
-              <ChevronDown className="h-4 w-4" />
-              <span>FREIN</span>
-            </button>
-          )}
-        </div>
+        <div className="flex justify-start">{brakeBtnEl}</div>
 
-        {/* Dead-center 360° analog driving joystick (push UP to go, DOWN to brake/reverse, L/R to steer & auto-drift) */}
-        <div className="flex flex-col items-center">
-          <div
-            role="application"
-            aria-label={`Joystick 360° de conduite joueur ${localIdx + 1}`}
-            onPointerDown={(e) => handleJoystickPointer(localIdx, e, rotated)}
-            onPointerMove={(e) => {
-              if (e.currentTarget.hasPointerCapture(e.pointerId)) handleJoystickPointer(localIdx, e, rotated);
-            }}
-            onPointerUp={(e) => handleJoystickPointer(localIdx, e, rotated)}
-            onPointerCancel={(e) => handleJoystickPointer(localIdx, e, rotated)}
-            onLostPointerCapture={(e) => handleJoystickPointer(localIdx, e, rotated)}
-            className={`touch-game relative flex ${joySize} items-center justify-center rounded-full border-2 bg-[#0b1018]/78 transition-shadow ${joyRingClass}`}
-          >
-            {/* Crosshair axes */}
-            <div aria-hidden="true" className="pointer-events-none absolute inset-x-4 h-[1.5px] bg-white/10" />
-            <div aria-hidden="true" className="pointer-events-none absolute inset-y-4 w-[1.5px] bg-white/10" />
-            {/* 4 directional ring guides */}
-            <ChevronUp
-              aria-hidden="true"
-              className={`pointer-events-none absolute top-1.5 h-4 w-4 transition-colors ${
-                pushingUp ? 'text-emerald-300' : 'text-white/40'
-              }`}
-            />
-            <ChevronDown
-              aria-hidden="true"
-              className={`pointer-events-none absolute bottom-1.5 h-4 w-4 transition-colors ${
-                pushingDown ? 'text-rose-300' : 'text-white/40'
-              }`}
-            />
-            <ChevronLeft
-              aria-hidden="true"
-              className={`pointer-events-none absolute left-1.5 h-4 w-4 transition-colors ${
-                pushingLeft ? 'text-cyan-300' : 'text-white/40'
-              }`}
-            />
-            <ChevronRight
-              aria-hidden="true"
-              className={`pointer-events-none absolute right-1.5 h-4 w-4 transition-colors ${
-                pushingRight ? 'text-cyan-300' : 'text-white/40'
-              }`}
-            />
-            {/* Movable 2D thumb knob */}
-            <div
-              aria-hidden="true"
-              style={{
-                transform: `translate(${(joy.x * knobShiftPx).toFixed(1)}px, ${(joy.y * knobShiftPx).toFixed(1)}px)`,
-                borderColor: driftTier > 0 ? undefined : pushingUp ? '#6ee7b7' : pushingDown ? '#fda4af' : colorHex,
-              }}
-              className={`pointer-events-none flex ${knobSize} items-center justify-center rounded-full border-2 shadow-lg transition-transform duration-75 ${
-                driftTier === 3
-                  ? 'border-fuchsia-300 bg-fuchsia-400/85'
-                  : driftTier === 2
-                  ? 'border-amber-200 bg-amber-400/85'
-                  : driftTier === 1
-                  ? 'border-cyan-200 bg-cyan-400/85'
-                  : 'bg-slate-900/92'
-              }`}
-            >
-              <span className="h-3.5 w-3.5 rounded-full bg-white/90" />
-            </div>
-          </div>
-        </div>
+        {/* Center 360° analog driving joystick */}
+        <div className="flex flex-col items-center">{joystickEl}</div>
 
         {/* Right: Single clean OBJET button aligned cleanly with right thumb */}
-        <div className="flex flex-col items-end justify-end pb-1">
-          {showItemButton && mode !== 'time-trial' && (
-            <button
-              type="button"
-              tabIndex={-1}
-              disabled={!canUseItem}
-              onPointerDown={(e) => {
-                e.preventDefault();
-                e.currentTarget.blur();
-                onTouch(localIdx, 'item', true);
-              }}
-              onPointerUp={() => onTouch(localIdx, 'item', false)}
-              onPointerCancel={() => onTouch(localIdx, 'item', false)}
-              aria-label={itemMeta ? `Utiliser ${itemMeta.label}` : 'Aucun objet'}
-              className={`touch-game relative flex ${compact ? 'h-14 min-w-[78px] px-2.5' : 'h-[66px] min-w-[96px] px-3.5'} flex-col items-center justify-center gap-0.5 rounded-2xl border-2 font-bold transition-transform cursor-pointer ${
-                hud?.itemSpinning
-                  ? 'animate-pulse border-amber-300/80 bg-amber-500/20 text-amber-200'
-                  : canUseItem
-                  ? hud?.rearGuardActive
-                    ? 'border-emerald-300 bg-emerald-500/28 text-white active:scale-95'
-                    : 'border-amber-300 bg-amber-500/28 text-amber-100 active:scale-95'
-                  : 'border-white/20 bg-[#0b1018]/78 text-slate-400'
-              }`}
-            >
-              {itemMeta && ItemIcon ? (
-                <>
-                  <ItemIcon className={`${compact ? 'h-5 w-5' : 'h-7 w-7'} ${itemMeta.color}`} />
-                  <span className="text-[9px] font-extrabold tracking-wide">{itemMeta.label}</span>
-                  {(hud?.itemCharges ?? 0) > 1 && (
-                    <span className="absolute -right-1.5 -top-1.5 rounded-full bg-orange-400 px-1.5 py-0.5 font-mono-num text-[9px] font-bold text-slate-950">
-                      x{hud?.itemCharges}
-                    </span>
-                  )}
-                </>
-              ) : (
-                <span className="text-[10px] font-bold">{hud?.itemSpinning ? '…' : 'OBJET'}</span>
-              )}
-            </button>
-          )}
-        </div>
+        <div className="flex flex-col items-end justify-end pb-1">{itemBtnEl}</div>
       </div>
     );
   };
@@ -698,9 +714,9 @@ export const GameHud: React.FC<GameHudProps> = React.memo(({
             </div>
           )}
 
-          {/* Bottom touch bar */}
+          {/* Bottom touch bar (side-mounted joystick so kart center view stays 100% clear) */}
           <div className="flex w-full items-end">
-            {renderTouchControls(localIdx, hud.paintHex, compact, isTouchDevice, hud, rotateTop)}
+            {renderTouchControls(localIdx, hud.paintHex, compact, isTouchDevice, hud, rotateTop, true)}
           </div>
         </div>
       );
@@ -752,18 +768,47 @@ export const GameHud: React.FC<GameHudProps> = React.memo(({
           {renderUtilityButtons()}
         </div>
 
-        {/* Shared Countdown */}
-        {p1.countdown !== null && (
-          <div className="pointer-events-none fixed inset-x-0 top-[26%] z-30 text-center">
+        {/* Per-player Countdown in 2P split-screen (oriented for face-to-face play), shared center for 3-4P */}
+        {p1.countdown !== null && viewCount === 2 ? (
+          <>
             <div
-              key={p1.countdown}
-              className={`animate-hud-pop font-display text-7xl font-bold italic hud-stroke ${
-                p1.countdown === 0 ? 'text-emerald-400' : 'text-amber-400'
+              className={`pointer-events-none fixed inset-x-0 top-[21%] z-30 text-center ${
+                splitOrientation === 'face-to-face' ? 'rotate-180' : ''
               }`}
             >
-              {p1.countdown === 0 ? 'GO !' : p1.countdown}
+              <div
+                key={`cd-top-${p1.countdown}`}
+                className={`animate-hud-pop font-display text-6xl font-bold italic hud-stroke ${
+                  p1.countdown === 0 ? 'text-emerald-400' : 'text-amber-400'
+                }`}
+              >
+                {p1.countdown === 0 ? 'GO !' : p1.countdown}
+              </div>
             </div>
-          </div>
+            <div className="pointer-events-none fixed inset-x-0 top-[71%] z-30 text-center">
+              <div
+                key={`cd-bot-${p1.countdown}`}
+                className={`animate-hud-pop font-display text-6xl font-bold italic hud-stroke ${
+                  p1.countdown === 0 ? 'text-emerald-400' : 'text-amber-400'
+                }`}
+              >
+                {p1.countdown === 0 ? 'GO !' : p1.countdown}
+              </div>
+            </div>
+          </>
+        ) : (
+          p1.countdown !== null && (
+            <div className="pointer-events-none fixed inset-x-0 top-1/2 z-30 -translate-y-1/2 text-center">
+              <div
+                key={p1.countdown}
+                className={`animate-hud-pop font-display text-7xl font-bold italic hud-stroke ${
+                  p1.countdown === 0 ? 'text-emerald-400' : 'text-amber-400'
+                }`}
+              >
+                {p1.countdown === 0 ? 'GO !' : p1.countdown}
+              </div>
+            </div>
+          )
         )}
       </div>
     );

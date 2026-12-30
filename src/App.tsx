@@ -760,6 +760,44 @@ export default function App() {
           onSelectBattleVariant={(v: BattleVariant) => setCareer((p) => ({ ...p, battleVariant: v }))}
           onSelectLaps={(laps: number) => setCareer((p) => ({ ...p, lapsCount: laps }))}
           onStart={openPreRaceSelect}
+          onEnterSolo={() => {
+            setMode((prev) => (prev === 'split' || prev === 'battle' ? 'grand-prix' : prev));
+            setCareer((prev) => {
+              if (!syncClient.getSnapshot().connected && prev.multiDevice.totalPlayers > 1 && prev.multiDevice.totalDevices === 1) {
+                return {
+                  ...prev,
+                  multiDevice: {
+                    ...prev.multiDevice,
+                    totalPlayers: 1,
+                    totalDevices: 1,
+                    splitDeviceIndices: [],
+                    myDeviceIndex: 0,
+                    devices: allocateDevices(1, 1, []),
+                  },
+                };
+              }
+              return prev;
+            });
+          }}
+          onSelectSplitLocal={() => {
+            setMode('split');
+            setCareer((prev) => {
+              if (prev.multiDevice.totalDevices === 1 && prev.multiDevice.totalPlayers === 2 && prev.multiDevice.devices[0]?.split) {
+                return prev;
+              }
+              return {
+                ...prev,
+                multiDevice: {
+                  ...prev.multiDevice,
+                  totalPlayers: 2,
+                  totalDevices: 1,
+                  splitDeviceIndices: [0],
+                  myDeviceIndex: 0,
+                  devices: allocateDevices(2, 1, [0]),
+                },
+              };
+            });
+          }}
           onOpenGarage={() => setShowGarage(true)}
           onOpenMultiDevice={() => setShowMultiDevice(true)}
           onOpenRecords={() => setShowRecords(true)}
