@@ -2424,6 +2424,12 @@ export class KartEngine {
       pos.y + (Math.random() - 0.5) * shake,
       pos.z
     );
+    const flipFaceToFace =
+      !orbitFinish &&
+      this.localKartIndices.length === 2 &&
+      camIdx === 1 &&
+      this.careerSnapshot.splitOrientation === 'face-to-face';
+    cam.up.set(0, flipFaceToFace ? -1 : 1, 0);
     cam.lookAt(look);
 
     // Subtle heroic Dutch tilt (caméra inclinée) during sharp drifts & high-speed cornering!
@@ -2435,7 +2441,7 @@ export class KartEngine {
     const prevRoll = this.camRoll[camIdx] ?? 0;
     const nextRoll = prevRoll + (targetRoll - prevRoll) * (1 - Math.exp(-7.5 * dt));
     this.camRoll[camIdx] = nextRoll;
-    cam.rotation.z += nextRoll;
+    cam.rotation.z += flipFaceToFace ? -nextRoll : nextRoll;
 
     // Wide dynamic FOV surging on boosts, Star Power & Bullet Bill!
     const isSuper = k.boostTimer > 0 || k.starTimer > 0 || k.bulletTimer > 0;

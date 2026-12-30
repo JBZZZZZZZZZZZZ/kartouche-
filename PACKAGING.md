@@ -47,3 +47,29 @@ Puis :
 3. Sur le premier téléphone, appuyer sur **Héberger en local** et accepter les permissions Bluetooth / Appareils à proximité.
 4. Sur les autres téléphones, appuyer sur **Rejoindre**.
 5. Dès que les appareils apparaissent comme reliés, l’hôte lance **Grand Prix**, **Course Libre** ou **Bataille** — tous les téléphones démarrent ensemble automatiquement.
+
+---
+
+## Mise à jour automatique de l’APK en Wi-Fi (sécurisée par signature + SHA-256)
+
+- Chaque compilation GitHub Actions publie l’APK (`Kartouche.apk` si signé, sinon `Kartouche-debug.apk`) et **`version.json`** (incluant son empreinte **SHA-256**) sous le même tag **`latest-apk`**.
+- Au lancement ou retour au premier plan, l’APK Android vérifie **uniquement en Wi-Fi** (jamais en 4G/5G) et télécharge uniquement depuis `github.com` / `githubusercontent.com` en HTTPS.
+- Avant d’afficher le bouton **« Installer MAJ »**, l’application vérifie **3 éléments** :
+  1. l’empreinte **SHA-256** exacte du fichier téléchargé,
+  2. le nom de paquet (`com.kartouche.offline`) et un numéro de version supérieur,
+  3. la **signature cryptographique identique** à l’APK déjà installé.
+
+### Configurer la clé de signature fixe (Secrets GitHub)
+
+1. Générer la clé **une seule fois** (depuis un terminal — sur téléphone via **GitHub Codespaces** ou **Termux**, ou sur ordinateur) :
+   ```bash
+   keytool -genkeypair -v -keystore kartouche.jks -alias kartouche -keyalg RSA -keysize 2048 -validity 10000
+   base64 -w 0 kartouche.jks
+   ```
+   *(Sur macOS, utiliser `base64 -i kartouche.jks | tr -d '\n'`.)*
+2. Sur GitHub → votre dépôt → **Settings** → **Secrets and variables** → **Actions** → **New repository secret**, ajouter ces **4 secrets** :
+   - `ANDROID_KEYSTORE_BASE64` : la longue ligne retournée par `base64`
+   - `ANDROID_KEYSTORE_PASSWORD` : le mot de passe du keystore choisi à l’étape 1
+   - `ANDROID_KEY_ALIAS` : `kartouche`
+   - `ANDROID_KEY_PASSWORD` : le mot de passe de la clé (souvent identique au précédent)
+3. Relancer **Build Android APK (Kartouche)** : GitHub génère désormais **`Kartouche.apk`** signé avec votre clé fixe. Conservez une copie privée de `kartouche.jks` et du mot de passe (sans eux, vous ne pourrez plus publier de mise à jour par-dessus l’existant sans réinstaller).

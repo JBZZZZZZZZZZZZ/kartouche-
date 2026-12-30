@@ -1,15 +1,17 @@
-import React, { useState } from 'react';
-import { ArrowLeft, Check, ChevronRight, Lock, User, Wrench, X } from 'lucide-react';
+import React, { useEffect, useRef, useState } from 'react';
+import { ArrowLeft, Check, ChevronRight, Lock, RotateCw, User, Wrench, X } from 'lucide-react';
 import { CHARACTERS, getCharacterById, KART_CHASSIS } from '../game/catalog';
 import { canUnlockKart } from '../game/save';
 import { computeCombinedStats } from '../game/trackMath';
-import type { CareerSave, StatBlock } from '../game/types';
+import type { CareerSave, SplitOrientation, StatBlock } from '../game/types';
 import { ModelPreview360 } from './ModelPreview360';
 
 interface PreRaceSelectModalProps {
   career: CareerSave;
   launchLabel: string;
   localSlots: number[];
+  splitOrientation?: SplitOrientation;
+  onSplitOrientation?: (o: SplitOrientation) => void;
   onSelectCharacter: (slotIndex: number, characterId: string) => void;
   onSelectKart: (slotIndex: number, kartId: string) => void;
   onRename: (slotIndex: number, name: string) => void;
@@ -36,10 +38,268 @@ const SHORT_STAT: Record<string, string> = {
   offroad: 'HP',
 };
 
+interface SplitPlayerHalfProps {
+  career: CareerSave;
+  slotIndex: number;
+  rotate: boolean;
+  ready: boolean;
+  onToggleReady: () => void;
+  onSelectCharacter: (slotIndex: number, characterId: string) => void;
+  onSelectKart: (slotIndex: number, kartId: string) => void;
+  onRename: (slotIndex: number, name: string) => void;
+  onUnlockKart: (kartId: string) => void;
+}
+
+const SplitPlayerHalf: React.FC<SplitPlayerHalfProps> = ({
+  career,
+  slotIndex,
+  rotate,
+  ready,
+  onToggleReady,
+  onSelectCharacter,
+  onSelectKart,
+  onRename,
+  onUnlockKart,
+}) => {
+  const [step, setStep] = useState<'character' | 'vehicle'>('character');
+  const cfg = career.players[slotIndex] ?? career.players[0];
+  const chosenChar = getCharacterById(cfg.characterId);
+  const combined = computeCombinedStats(cfg.kartId, cfg.characterId);
+
+  return (
+    <div
+      data-split-half={slotIndex}
+      data-split-rotated={rotate ? 'true' : 'false'}
+      className={`flex h-full w-full flex-col overflow-hidden bg-[#0e1521] p-2 sm:p-3 text-slate-100 ${
+        rotate ? 'rotate-180' : ''
+      }`}
+    >
+      {/* Compact player header */}
+      <div className="shrink-0 flex items-center justify-between gap-1.5 pb-1.5">
+        <div className="flex min-w-0 items-center gap-1.5">
+          <span
+            className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md font-mono-num text-[11px] font-black text-slate-950"
+            style={{ backgroundColor: chosenChar.suitHex }}
+          >
+            J{slotIndex + 1}
+          </span>
+          <input
+            type="text"
+            maxLength={12}
+            value={cfg.name}
+            onChange={(e) => onRename(slotIndex, e.target.value)}
+            aria-label={`Pseudo du joueur ${slotIndex + 1}`}
+            placeholder={`J${slotIndex + 1}`}
+            className="w-20 sm:w-28 rounded-md border border-white/15 bg-[#080d16] px-2 py-0.5 font-display text-xs font-bold text-white outline-none placeholder:text-slate-500"
+          />
+        </div>
+
+        <div className="flex shrink-0 items-center gap-1 text-[10px] font-bold">
+          <button
+            type="button"
+            onClick={() => {
+              setStep('character');
+              if (ready) onToggleReady();
+            }}
+            className={`inline-flex items-center gap-1 rounded px-2 py-1 cursor-pointer ${
+              step === 'character'
+                ? 'bg-amber-400 text-slate-950'
+                : 'bg-white/10 text-slate-300'
+            }`}
+          >
+            <User className="h-3 w-3" />
+            <span>Perso</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setStep('vehicle');
+              if (ready) onToggleReady();
+            }}
+            className={`inline-flex items-center gap-1 rounded px-2 py-1 cursor-pointer ${
+              step === 'vehicle'
+                ? 'bg-amber-400 text-slate-950'
+                : 'bg-white/10 text-slate-300'
+            }`}
+          >
+            <Wrench className="h-3 w-3" />
+            <span>Véhicule</span>
+          </button>
+        </div>
+      </div>
+
+      {/* Main split body: sticky 360° preview left + scrollable picker right */}
+      <div className="grid min-h-0 flex-1 grid-cols-[40%_1fr] gap-2 sm:grid-cols-[42%_1fr]">
+        <div className="flex min-h-0 flex-col gap-1.5">
+          <ModelPreview360
+            mode={step}
+            characterId={cfg.characterId}
+            kartId={cfg.kartId}
+            rotated={rotate}
+            className="min-h-0 flex-1"
+          />
+          <div className="shrink-0 grid grid-cols-3 gap-0.5 rounded-lg border border-white/10 bg-[#080d16] px-1.5 py-1 font-mono-num text-[9px] text-slate-300">
+            <div className="flex items-center justify-center gap-0.5">
+              <span>V</span>
+              <span className="font-bold text-amber-300">{combined.topSpeed}</span>
+            </div>
+            <div className="flex items-center justify-center gap-0.5">
+              <span>A</span>
+              <span className="font-bold text-emerald-300">{combined.accel}</span>
+            </div>
+            <div className="flex items-center justify-center gap-0.5">
+              <span>M</span>
+              <span className="font-bold text-cyan-300">{combined.handling}</span>
+            </div>
+          </div>
+        </div>
+
+        {/* Scrollable character or vehicle list */}
+        <div className="kart-scroll min-h-0 overflow-y-auto pr-0.5">
+          {step === 'character' ? (
+            <div className="grid grid-cols-2 gap-1.5">
+              {CHARACTERS.map((ch) => {
+                const selected = cfg.characterId === ch.id;
+                return (
+                  <button
+                    key={ch.id}
+                    type="button"
+                    onClick={() => onSelectCharacter(slotIndex, ch.id)}
+                    className={`flex flex-col items-start rounded-lg border p-2 text-left transition-colors cursor-pointer ${
+                      selected
+                        ? 'border-amber-400 bg-amber-400/18'
+                        : 'border-white/12 bg-[#0b1018] hover:border-white/30'
+                    }`}
+                  >
+                    <div className="flex w-full items-center justify-between gap-1">
+                      <span
+                        className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full border border-white/45"
+                        style={{ backgroundColor: ch.suitHex }}
+                      >
+                        <span
+                          className="h-2.5 w-2.5 rounded-full border border-white/50"
+                          style={{ backgroundColor: ch.helmetHex }}
+                        />
+                      </span>
+                      {selected && <Check className="h-3.5 w-3.5 shrink-0 text-amber-400" />}
+                    </div>
+                    <span className="mt-1 truncate w-full font-display text-[11px] font-bold text-white">
+                      {ch.name}
+                    </span>
+                    <span className="truncate w-full text-[9px] text-slate-400">{ch.role}</span>
+                  </button>
+                );
+              })}
+            </div>
+          ) : (
+            <div className="space-y-1.5">
+              {KART_CHASSIS.map((k) => {
+                const unlocked = career.unlockedKartIds.includes(k.id);
+                const selected = cfg.kartId === k.id;
+                const unlockable = canUnlockKart(career, k.id);
+
+                return (
+                  <button
+                    key={k.id}
+                    type="button"
+                    disabled={!unlocked && !unlockable}
+                    onClick={() => {
+                      if (unlocked) onSelectKart(slotIndex, k.id);
+                      else if (unlockable) onUnlockKart(k.id);
+                    }}
+                    className={`flex w-full items-center justify-between gap-2 rounded-lg border px-2.5 py-2 text-left transition-colors cursor-pointer ${
+                      selected
+                        ? 'border-amber-400 bg-amber-400/18'
+                        : unlocked
+                        ? 'border-white/12 bg-[#0b1018] hover:border-white/30'
+                        : unlockable
+                        ? 'border-emerald-400/40 bg-emerald-500/10'
+                        : 'border-white/8 bg-[#0b1018]/60 opacity-55 cursor-not-allowed'
+                    }`}
+                  >
+                    <div className="min-w-0">
+                      <div className="text-[9px] font-bold uppercase tracking-wider text-cyan-300">
+                        {k.categoryLabel}
+                      </div>
+                      <div className="truncate font-display text-xs font-bold text-white">{k.name}</div>
+                      <div className="font-mono-num text-[9px] text-slate-400">
+                        V{k.stats.topSpeed} · A{k.stats.accel} · M{k.stats.handling}
+                      </div>
+                    </div>
+                    {!unlocked ? (
+                      unlockable ? (
+                        <span className="shrink-0 rounded bg-emerald-400 px-1.5 py-0.5 text-[9px] font-bold text-slate-950">
+                          Débloquer
+                        </span>
+                      ) : (
+                        <Lock className="h-3.5 w-3.5 shrink-0 text-slate-500" />
+                      )
+                    ) : selected ? (
+                      <Check className="h-4 w-4 shrink-0 text-amber-400" />
+                    ) : null}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* Bottom per-player action bar */}
+      <div className="shrink-0 flex items-center justify-between gap-2 pt-1.5">
+        {step === 'character' ? (
+          <>
+            <span className="truncate text-[10px] text-slate-400">
+              {chosenChar.name} · {chosenChar.role}
+            </span>
+            <button
+              type="button"
+              onClick={() => setStep('vehicle')}
+              className="inline-flex min-h-[36px] shrink-0 items-center gap-1 rounded-lg bg-amber-400 px-3.5 font-display text-xs font-bold text-slate-950 hover:bg-amber-300 cursor-pointer"
+            >
+              <span>Véhicule</span>
+              <ChevronRight className="h-3.5 w-3.5" />
+            </button>
+          </>
+        ) : (
+          <>
+            <button
+              type="button"
+              onClick={() => {
+                setStep('character');
+                if (ready) onToggleReady();
+              }}
+              className="inline-flex min-h-[36px] shrink-0 items-center gap-1 rounded-lg border border-white/15 bg-white/5 px-3 text-[11px] font-bold text-slate-200 cursor-pointer"
+            >
+              <ArrowLeft className="h-3.5 w-3.5" />
+              <span>Perso</span>
+            </button>
+            <button
+              type="button"
+              data-split-ready={slotIndex}
+              onClick={onToggleReady}
+              className={`inline-flex min-h-[36px] shrink-0 items-center gap-1.5 rounded-lg px-4 font-display text-xs font-bold transition-colors cursor-pointer ${
+                ready
+                  ? 'bg-emerald-400 text-slate-950'
+                  : 'bg-amber-400 text-slate-950 hover:bg-amber-300'
+              }`}
+            >
+              <Check className="h-3.5 w-3.5" />
+              <span>{ready ? 'PRÊT !' : 'Je suis prêt'}</span>
+            </button>
+          </>
+        )}
+      </div>
+    </div>
+  );
+};
+
 export const PreRaceSelectModal: React.FC<PreRaceSelectModalProps> = ({
   career,
   launchLabel,
   localSlots,
+  splitOrientation = 'face-to-face',
+  onSplitOrientation,
   onSelectCharacter,
   onSelectKart,
   onRename,
@@ -49,9 +309,121 @@ export const PreRaceSelectModal: React.FC<PreRaceSelectModalProps> = ({
 }) => {
   const [step, setStep] = useState<'character' | 'vehicle'>('character');
   const slots = localSlots.length > 0 ? localSlots : [0];
-  const [activeLocalIdx, setActiveLocalIdx] = useState(0);
-  const safeLocalIdx = Math.min(activeLocalIdx, slots.length - 1);
-  const slotIndex = slots[safeLocalIdx] ?? 0;
+  const isSplitMode = slots.length >= 2;
+  const [readySlots, setReadySlots] = useState<Record<number, boolean>>({});
+  const autoLaunchedRef = useRef(false);
+
+  const toggleReady = (slotIdx: number) => {
+    setReadySlots((prev) => ({ ...prev, [slotIdx]: !prev[slotIdx] }));
+  };
+
+  const allReady = isSplitMode && slots.slice(0, 2).every((s) => Boolean(readySlots[s]));
+  const readyCount = slots.slice(0, 2).filter((s) => Boolean(readySlots[s])).length;
+
+  useEffect(() => {
+    if (!allReady) {
+      autoLaunchedRef.current = false;
+      return;
+    }
+    if (autoLaunchedRef.current) return;
+    const t = window.setTimeout(() => {
+      autoLaunchedRef.current = true;
+      onConfirmLaunch();
+    }, 380);
+    return () => window.clearTimeout(t);
+  }, [allReady, onConfirmLaunch]);
+
+  // --- SIMULTANEOUS 2-PLAYER FACE-TO-FACE SPLIT SELECTION ---
+  if (isSplitMode) {
+    const bottomSlot = slots[0] ?? 0;
+    const topSlot = slots[1] ?? 1;
+    const rotateTop = splitOrientation === 'face-to-face';
+
+    return (
+      <div
+        className="fixed inset-0 z-40 flex flex-col bg-[#060a12]"
+        role="dialog"
+        aria-modal="true"
+        aria-label="Sélection simultanée en écran scindé"
+      >
+        {/* Top half — Player 2 (rotated 180° when face-to-face to match GameHud.tsx) */}
+        <div className="min-h-0 flex-1 border-b border-white/20">
+          <SplitPlayerHalf
+            career={career}
+            slotIndex={topSlot}
+            rotate={rotateTop}
+            ready={Boolean(readySlots[topSlot])}
+            onToggleReady={() => toggleReady(topSlot)}
+            onSelectCharacter={onSelectCharacter}
+            onSelectKart={onSelectKart}
+            onRename={onRename}
+            onUnlockKart={onUnlockKart}
+          />
+        </div>
+
+        {/* Center divider strip with Cancel, Orientation flip, Ready counter & Launch */}
+        <div className="shrink-0 flex items-center justify-between gap-2 border-y border-white/25 bg-[#080d16] px-3 py-1.5 text-xs">
+          <button
+            type="button"
+            onClick={onCancel}
+            className="inline-flex min-h-[34px] items-center gap-1 rounded-md border border-white/15 bg-white/5 px-2.5 text-[11px] font-bold text-slate-300 hover:text-white cursor-pointer"
+          >
+            <X className="h-3.5 w-3.5" />
+            <span className="hidden sm:inline">Annuler</span>
+          </button>
+
+          <div className="flex items-center gap-2">
+            {onSplitOrientation && (
+              <button
+                type="button"
+                onClick={() =>
+                  onSplitOrientation(splitOrientation === 'face-to-face' ? 'stacked' : 'face-to-face')
+                }
+                aria-label="Basculer orientation écran scindé"
+                className="inline-flex min-h-[32px] items-center gap-1 rounded-md border border-cyan-400/40 bg-cyan-400/10 px-2 text-[10px] font-bold text-cyan-200 cursor-pointer"
+              >
+                <RotateCw className="h-3 w-3" />
+                <span>{rotateTop ? 'Vis-à-vis' : 'Même sens'}</span>
+              </button>
+            )}
+            <span className="font-mono-num text-[11px] font-bold text-slate-200">
+              {readyCount}/2 prêts
+            </span>
+          </div>
+
+          <button
+            type="button"
+            data-prerace-launch="true"
+            onClick={onConfirmLaunch}
+            className={`inline-flex min-h-[34px] shrink-0 items-center gap-1 rounded-md px-3 font-display text-[11px] font-bold whitespace-nowrap cursor-pointer ${
+              allReady ? 'bg-emerald-400 text-slate-950' : 'bg-amber-400 text-slate-950 hover:bg-amber-300'
+            }`}
+          >
+            <span>Lancer !</span>
+            <ChevronRight className="h-3.5 w-3.5" />
+          </button>
+        </div>
+
+        {/* Bottom half — Player 1 (upright) */}
+        <div className="min-h-0 flex-1 border-t border-white/20">
+          <SplitPlayerHalf
+            career={career}
+            slotIndex={bottomSlot}
+            rotate={false}
+            ready={Boolean(readySlots[bottomSlot])}
+            onToggleReady={() => toggleReady(bottomSlot)}
+            onSelectCharacter={onSelectCharacter}
+            onSelectKart={onSelectKart}
+            onRename={onRename}
+            onUnlockKart={onUnlockKart}
+          />
+        </div>
+      </div>
+    );
+  }
+
+  // --- SINGLE-PLAYER 2-STEP MODAL ---
+  const slotIndex = slots[0] ?? 0;
   const activeCfg = career.players[slotIndex] ?? career.players[0];
   const chosenChar = getCharacterById(activeCfg.characterId);
   const combined = computeCombinedStats(activeCfg.kartId, activeCfg.characterId);
@@ -111,25 +483,7 @@ export const PreRaceSelectModal: React.FC<PreRaceSelectModalProps> = ({
 
         {/* Sticky 360° 3D showcase + Pseudo bar — stays visible while scrolling */}
         <div className="shrink-0 space-y-2.5 border-b border-white/10 bg-[#0b1018]/90 px-4 py-3 sm:px-6">
-          {/* Player selector tabs (if split-screen) + editable Pseudo */}
           <div className="flex flex-wrap items-center justify-between gap-2">
-            {slots.length > 1 && (
-              <div className="flex items-center gap-1 rounded-lg border border-white/10 bg-[#080d16] p-1">
-                {slots.map((sIdx, i) => (
-                  <button
-                    key={sIdx}
-                    type="button"
-                    onClick={() => setActiveLocalIdx(i)}
-                    className={`min-h-[32px] rounded-md px-2.5 text-xs font-bold cursor-pointer ${
-                      safeLocalIdx === i ? 'bg-cyan-400 text-slate-950' : 'text-slate-300 hover:text-white'
-                    }`}
-                  >
-                    J{sIdx + 1}
-                  </button>
-                ))}
-              </div>
-            )}
-
             <label className="inline-flex items-center gap-2 rounded-lg border border-white/15 bg-[#080d16] px-2.5 py-1 text-xs text-slate-300">
               <span className="font-bold text-amber-300">Pseudo</span>
               <input
@@ -164,7 +518,6 @@ export const PreRaceSelectModal: React.FC<PreRaceSelectModalProps> = ({
 
         {/* Scrollable selection body */}
         <div className="kart-scroll flex-1 space-y-4 overflow-y-auto p-4 sm:p-5">
-
           {step === 'character' ? (
             <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
               {CHARACTERS.map((ch) => {
@@ -228,7 +581,6 @@ export const PreRaceSelectModal: React.FC<PreRaceSelectModalProps> = ({
                 </span>
               </div>
 
-              {/* Vehicles grid */}
               <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
                 {KART_CHASSIS.map((k) => {
                   const unlocked = career.unlockedKartIds.includes(k.id);
@@ -304,7 +656,6 @@ export const PreRaceSelectModal: React.FC<PreRaceSelectModalProps> = ({
             </div>
           )}
 
-          {/* Compact combined stats readout */}
           <div className="rounded-xl border border-white/12 bg-[#0b1018] p-3">
             <div className="mb-2 flex items-center justify-between text-[11px]">
               <span className="font-bold text-slate-200">Stats combinées ({activeCfg.name || `J${slotIndex + 1}`})</span>

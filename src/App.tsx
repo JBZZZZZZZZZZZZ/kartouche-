@@ -4,6 +4,7 @@
  */
 
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { listenForApkUpdate, triggerApkInstall, type ApkUpdateInfo } from './game/apkUpdate';
 import { ENGINE_CLASSES, getCircuitById, getCupById } from './game/catalog';
 import { KartEngine } from './game/KartEngine';
 import { LocalSyncClient, type LocalSyncSnapshot } from './game/localSync';
@@ -53,9 +54,16 @@ export default function App() {
   const [showRecords, setShowRecords] = useState(false);
   const [showPreRaceSelect, setShowPreRaceSelect] = useState(false);
   const [contextLost, setContextLost] = useState(false);
+  const [apkUpdate, setApkUpdate] = useState<ApkUpdateInfo | null>(null);
   const [syncSnap, setSyncSnap] = useState<LocalSyncSnapshot>(() => syncClient.getSnapshot());
   const peerDeviceMapRef = useRef<Record<string, number>>({});
   const applyingRemoteLobbyRef = useRef(false);
+
+  useEffect(() => {
+    return listenForApkUpdate((info) => {
+      setApkUpdate(info);
+    });
+  }, []);
 
   const [hudList, setHudList] = useState<PlayerHudSnapshot[]>([]);
   const [minimapTrack, setMinimapTrack] = useState<MinimapPoint[]>([]);
@@ -731,6 +739,16 @@ export default function App() {
         </div>
       )}
 
+      {screen === 'title' && apkUpdate && (
+        <button
+          type="button"
+          onClick={triggerApkInstall}
+          className="fixed bottom-3 right-3 z-30 inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-emerald-400/70 bg-emerald-500 px-3.5 py-2 text-xs font-bold text-slate-950 shadow-lg hover:bg-emerald-400 cursor-pointer"
+        >
+          <span>Installer MAJ v{apkUpdate.versionName}</span>
+        </button>
+      )}
+
       {screen === 'title' && (
         <TitleOverlay
           career={career}
@@ -809,7 +827,14 @@ export default function App() {
           onSplitOrientation={(o: SplitOrientation) => setCareer((p) => ({ ...p, splitOrientation: o }))}
           onOpenGarage={() => {
             setShowMultiDevice(false);
-            setShowGarage(true);
+            const seat =
+              careerRef.current.multiDevice.devices[careerRef.current.multiDevice.myDeviceIndex] ??
+              careerRef.current.multiDevice.devices[0];
+            if (seat && seat.playerSlots.length >= 2) {
+              setShowPreRaceSelect(true);
+            } else {
+              setShowGarage(true);
+            }
           }}
           onClose={() => setShowMultiDevice(false)}
         />
@@ -843,6 +868,8 @@ export default function App() {
               : 'Lancer la course !'
           }
           localSlots={mySeat?.playerSlots ?? [0]}
+          splitOrientation={career.splitOrientation}
+          onSplitOrientation={(o: SplitOrientation) => setCareer((p) => ({ ...p, splitOrientation: o }))}
           onSelectCharacter={(slotIdx, characterId) => updatePlayer(slotIdx, { characterId }, true)}
           onSelectKart={(slotIdx, kartId) => updatePlayer(slotIdx, { kartId }, true)}
           onRename={(slotIdx, name) => updatePlayer(slotIdx, { name }, false)}

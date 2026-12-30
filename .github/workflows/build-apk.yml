@@ -69,13 +69,15 @@ jobs:
           # Point Gradle directly at runner Android SDK
           echo "sdk.dir=$ANDROID_HOME" > android/local.properties
 
-          # Copy pure-Java Nearby Connections Bluetooth bridge
+          # Copy pure-Java Nearby Connections Bluetooth bridge & Wi-Fi APK updater
           mkdir -p android/app/src/main/java/com/kartouche/offline
           cp native-android/NearbyBridgePlugin.java android/app/src/main/java/com/kartouche/offline/NearbyBridgePlugin.java
+          cp native-android/ApkUpdater.java android/app/src/main/java/com/kartouche/offline/ApkUpdater.java
           cp native-android/MainActivity.java android/app/src/main/java/com/kartouche/offline/MainActivity.java
 
-          # Inject Bluetooth / Nearby permissions into AndroidManifest.xml and Nearby dependency into build.gradle
+          # Inject Bluetooth / Nearby / Update permissions, Nearby dep, update URL, and FileProvider cache-path
           python3 - <<'PY'
+          import os
           from pathlib import Path
 
           # 1. AndroidManifest.xml
@@ -87,8 +89,7 @@ jobs:
               manifest = manifest.replace("<application", perms + "\n    <application", 1)
               manifest_path.write_text(manifest, encoding="utf-8")
 
-          # 2. android/app/build.gradle
-          import os
+          # 2. android/app/build.gradle (+ fixed release signing if GitHub Secrets are configured)
           gradle_path = Path("android/app/build.gradle")
           gradle = gradle_path.read_text(encoding="utf-8")
           dep_line = 'implementation "com.google.android.gms:play-services-nearby:19.3.0"'
@@ -98,29 +99,147 @@ jobs:
           run_num = os.environ.get("GITHUB_RUN_NUMBER", "1")
           gradle = gradle.replace("versionCode 1", f"versionCode {run_num}", 1)
           gradle = gradle.replace('versionName "1.0"', f'versionName "1.0.{run_num}"', 1)
+
+          signing_snippet = "\n".join([
+              "    signingConfigs {",
+              "        release {",
+              '            def ksPath = System.getenv("KARTOUCHE_KEYSTORE_PATH")',
+              "            if (ksPath != null && !ksPath.isEmpty()) {",
+              "                storeFile file(ksPath)",
+              '                storePassword System.getenv("ANDROID_KEYSTORE_PASSWORD")',
+              '                keyAlias System.getenv("ANDROID_KEY_ALIAS")',
+              '                keyPassword System.getenv("ANDROID_KEY_PASSWORD")',
+              "            }",
+              "        }",
+              "    }",
+          ]) + "\n"
+          if "signingConfigs {" not in gradle and "buildTypes {" in gradle:
+              gradle = gradle.replace("buildTypes {", signing_snippet + "\n    buildTypes {", 1)
+              gradle = gradle.replace(
+                  "minifyEnabled false",
+                  "minifyEnabled false\n            if (System.getenv('KARTOUCHE_KEYSTORE_PATH')) { signingConfig signingConfigs.release }",
+                  1,
+              )
           gradle_path.write_text(gradle, encoding="utf-8")
+
+          # 3. strings.xml: inject exact GitHub Release update manifest URL for this repository
+          repo = os.environ.get("GITHUB_REPOSITORY", "")
+          manifest_url = f"https://github.com/{repo}/releases/download/latest-apk/version.json" if repo else ""
+          strings_path = Path("android/app/src/main/res/values/strings.xml")
+          strings_xml = strings_path.read_text(encoding="utf-8")
+          if "apk_update_manifest_url" not in strings_xml and "</resources>" in strings_xml:
+              entry = f'    <string name="apk_update_manifest_url">{manifest_url}</string>\n</resources>'
+              strings_xml = strings_xml.replace("</resources>", entry, 1)
+              strings_path.write_text(strings_xml, encoding="utf-8")
+
+          # 4. file_paths.xml: expose internal cache/updates/ to Capacitor's existing FileProvider
+          file_paths = Path("android/app/src/main/res/xml/file_paths.xml")
+          if file_paths.exists():
+              fp_xml = file_paths.read_text(encoding="utf-8")
+              if 'path="updates/"' not in fp_xml and "</paths>" in fp_xml:
+                  fp_xml = fp_xml.replace("</paths>", '    <cache-path name="updates" path="updates/" />\n</paths>', 1)
+                  file_paths.write_text(fp_xml, encoding="utf-8")
+          else:
+              file_paths.parent.mkdir(parents=True, exist_ok=True)
+              file_paths.write_text(
+                  '<?xml version="1.0" encoding="utf-8"?>\n'
+                  '<paths xmlns:android="http://schemas.android.com/apk/res/android">\n'
+                  '    <external-path name="my_images" path="." />\n'
+                  '    <cache-path name="my_cache_images" path="." />\n'
+                  '    <cache-path name="updates" path="updates/" />\n'
+                  '</paths>\n',
+                  encoding="utf-8",
+              )
           PY
 
           npx cap sync android
 
-      - name: Build Debug APK
+      - name: Prepare signing keystore (if GitHub Secrets configured)
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [ -n "${ANDROID_KEYSTORE_BASE64:-}" ] && [ -n "${ANDROID_KEYSTORE_PASSWORD:-}" ] && [ -n "${ANDROID_KEY_ALIAS:-}" ] && [ -n "${ANDROID_KEY_PASSWORD:-}" ]; then
+            KS_PATH="$RUNNER_TEMP/kartouche-release.jks"
+            printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d '[:space:]' | base64 -d > "$KS_PATH"
+            chmod 600 "$KS_PATH"
+            echo "KARTOUCHE_KEYSTORE_PATH=$KS_PATH" >> "$GITHUB_ENV"
+            echo "SIGNING_MODE=release" >> "$GITHUB_ENV"
+            echo "Clé de signature fixe détectée — compilation signée release activée."
+          else
+            echo "SIGNING_MODE=debug" >> "$GITHUB_ENV"
+            echo "Aucun secret de signature trouvé — compilation debug (non signée fixement)."
+          fi
+
+      - name: Build Android APK
         working-directory: android
+        env:
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           set -euo pipefail
           chmod +x gradlew
-          ./gradlew assembleDebug --no-daemon --stacktrace
+          if [ "${SIGNING_MODE:-debug}" = "release" ]; then
+            ./gradlew assembleRelease --no-daemon --stacktrace
+          else
+            ./gradlew assembleDebug --no-daemon --stacktrace
+          fi
 
-      - name: Rename APK for easy download
+      - name: Remove temporary keystore
+        if: always()
+        run: |
+          rm -f "$RUNNER_TEMP/kartouche-release.jks"
+
+      - name: Prepare APK and signed update manifest (with SHA-256)
         run: |
           set -euo pipefail
-          cp android/app/build/outputs/apk/debug/app-debug.apk Kartouche-debug.apk
-          ls -lh Kartouche-debug.apk
+          if [ "${SIGNING_MODE:-debug}" = "release" ] && [ -f android/app/build/outputs/apk/release/app-release.apk ]; then
+            OUT_NAME="Kartouche.apk"
+            cp android/app/build/outputs/apk/release/app-release.apk "$OUT_NAME"
+            IS_SIGNED="true"
+          else
+            OUT_NAME="Kartouche-debug.apk"
+            cp android/app/build/outputs/apk/debug/app-debug.apk "$OUT_NAME"
+            IS_SIGNED="false"
+          fi
+          echo "APK_FILENAME=$OUT_NAME" >> "$GITHUB_ENV"
+          echo "APK_SIGNED=$IS_SIGNED" >> "$GITHUB_ENV"
+
+          python3 - <<'PY'
+          import datetime, hashlib, json, os
+          out_name = os.environ["APK_FILENAME"]
+          is_signed = os.environ.get("APK_SIGNED") == "true"
+          run_num = int(os.environ.get("GITHUB_RUN_NUMBER", "1"))
+          repo = os.environ.get("GITHUB_REPOSITORY", "")
+          sha256_hash = hashlib.sha256()
+          with open(out_name, "rb") as f:
+              for chunk in iter(lambda: f.read(65536), b""):
+                  sha256_hash.update(chunk)
+          manifest = {
+              "versionCode": run_num,
+              "versionName": f"1.0.{run_num}",
+              "apkUrl": f"https://github.com/{repo}/releases/download/latest-apk/{out_name}",
+              "sha256": sha256_hash.hexdigest(),
+              "signed": is_signed,
+              "updatedAt": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+          }
+          with open("version.json", "w", encoding="utf-8") as f:
+              json.dump(manifest, f, indent=2)
+          print(f"Manifest written for {out_name} (signed={is_signed}, sha256={manifest['sha256']})")
+          PY
+          ls -lh "$OUT_NAME" version.json
 
       - name: Upload APK as workflow artifact
         uses: actions/upload-artifact@v4
         with:
-          name: kartouche-debug-apk
-          path: Kartouche-debug.apk
+          name: kartouche-apk
+          path: |
+            ${{ env.APK_FILENAME }}
+            version.json
           if-no-files-found: error
 
       - name: Publish direct-download APK release
@@ -129,8 +248,10 @@ jobs:
         with:
           tag_name: latest-apk
           name: Kartouche APK (Bluetooth hors ligne)
-          body: "APK Android généré automatiquement depuis le dernier commit (Bluetooth / Google Nearby Connections intégré)."
-          files: Kartouche-debug.apk
+          body: "APK Android généré automatiquement depuis le dernier commit (Bluetooth Nearby Connections + mise à jour Wi-Fi vérifiée par SHA-256 et signature)."
+          files: |
+            ${{ env.APK_FILENAME }}
+            version.json
           make_latest: true
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -138,9 +259,13 @@ jobs:
       - name: Write summary
         if: always()
         run: |
-          if [ -f Kartouche-debug.apk ]; then
-            echo "### APK prêt à télécharger" >> "$GITHUB_STEP_SUMMARY"
-            echo "Télécharge **Kartouche-debug.apk** depuis l'onglet **Releases** (recommandé sur téléphone) ou depuis **Artifacts → kartouche-debug-apk**." >> "$GITHUB_STEP_SUMMARY"
+          if [ -n "${APK_FILENAME:-}" ] && [ -f "${APK_FILENAME:-}" ]; then
+            echo "### APK prêt à télécharger (${APK_FILENAME})" >> "$GITHUB_STEP_SUMMARY"
+            if [ "${APK_SIGNED:-false}" = "true" ]; then
+              echo "Signature fixe active : les mises à jour Wi-Fi vérifieront l'empreinte SHA-256 et le certificat." >> "$GITHUB_STEP_SUMMARY"
+            else
+              echo "Mode debug (secrets de signature non encore configurés). Consultez **PACKAGING.md** pour activer la signature fixe." >> "$GITHUB_STEP_SUMMARY"
+            fi
           else
             echo "### Échec de génération de l'APK" >> "$GITHUB_STEP_SUMMARY"
             echo "Ouvre l'étape en rouge ci-dessus (build-apk) pour copier l'erreur exacte." >> "$GITHUB_STEP_SUMMARY"

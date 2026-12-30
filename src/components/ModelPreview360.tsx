@@ -9,6 +9,7 @@ interface ModelPreview360Props {
   characterId: string;
   kartId: string;
   className?: string;
+  rotated?: boolean;
 }
 
 function disposeObjectSubtree(obj: THREE.Object3D): void {
@@ -33,6 +34,7 @@ export const ModelPreview360: React.FC<ModelPreview360Props> = ({
   characterId,
   kartId,
   className = 'h-48 sm:h-56',
+  rotated = false,
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const sceneRef = useRef<THREE.Scene | null>(null);
@@ -131,7 +133,9 @@ export const ModelPreview360: React.FC<ModelPreview360Props> = ({
 
     const renderFrame = () => {
       const targetY = modeRef.current === 'character' ? 0.78 : 0.68;
-      const dist = modeRef.current === 'character' ? 3.55 : 5.1;
+      const baseDist = modeRef.current === 'character' ? 3.55 : 5.1;
+      const aspectScale = camera.aspect < 1.2 ? Math.min(2.1, 1.2 / Math.max(0.45, camera.aspect)) : 1;
+      const dist = baseDist * aspectScale;
       const p = pitchRef.current;
       const y = yawRef.current;
 
@@ -231,10 +235,14 @@ export const ModelPreview360: React.FC<ModelPreview360Props> = ({
 
   const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
     if (!draggingRef.current) return;
-    const dx = e.clientX - lastXRef.current;
-    const dy = e.clientY - lastYRef.current;
+    let dx = e.clientX - lastXRef.current;
+    let dy = e.clientY - lastYRef.current;
     lastXRef.current = e.clientX;
     lastYRef.current = e.clientY;
+    if (rotated) {
+      dx = -dx;
+      dy = -dy;
+    }
     yawRef.current += dx * 0.015;
     pitchRef.current = Math.max(0.05, Math.min(0.75, pitchRef.current + dy * 0.008));
     lastDragTimeRef.current = performance.now();

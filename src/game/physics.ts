@@ -69,7 +69,13 @@ export function computeAccelerationFromStats(stats: StatBlock, engineClass: Engi
 }
 
 export function computeHandlingFromStats(stats: StatBlock): number {
-  return 1.9 + (stats.handling - 6) * 0.14;
+  return 1.56 + (stats.handling - 6) * 0.105;
+}
+
+function applySteerCurve(raw: number): number {
+  const clamped = Math.max(-1, Math.min(1, raw));
+  if (Math.abs(clamped) < 0.03) return 0;
+  return Math.sign(clamped) * Math.pow(Math.abs(clamped), 1.38);
 }
 
 export function computeDriftRateFromStats(stats: StatBlock): number {
@@ -392,10 +398,11 @@ export function stepKartPhysics(
   kart.onIce = nearest.sample.isIce && kart.onRoad && kart.category !== 'hover';
   kart.onMud = nearest.sample.isMud && kart.onRoad && kart.category !== 'hover';
 
-  const steerInput =
+  const rawSteerInput =
     input.steerAnalog !== undefined && Math.abs(input.steerAnalog) > 0.02
       ? Math.max(-1, Math.min(1, input.steerAnalog))
       : (input.left ? 1 : 0) - (input.right ? 1 : 0);
+  const steerInput = applySteerCurve(rawSteerInput);
 
   // Bullet Bill autopilot rocket follows track centerline smoothly at high speed
   if (kart.bulletTimer > 0) {
@@ -437,8 +444,8 @@ export function stepKartPhysics(
       kart.lastSafeT = nearest.t;
     }
 
-    // Steering & Automatic Drift logic (smooth analog ramp + automatic corner drift!)
-    kart.steerAngle = dampScalar(kart.steerAngle, steerInput, Math.abs(steerInput) > 0.05 ? 12.5 : 18.0, dt);
+    // Steering & Automatic Drift logic (smooth analog curve + forgiving auto corner drift)
+    kart.steerAngle = dampScalar(kart.steerAngle, steerInput, Math.abs(steerInput) > 0.05 ? 9.5 : 15.0, dt);
     const baseHandle = computeHandlingFromStats(kart.stats);
 
     if (kart.spinoutTimer <= 0 && kart.freezeTimer <= 0 && kart.stallTimer <= 0) {
@@ -450,14 +457,14 @@ export function stepKartPhysics(
         events.jumped = true;
       }
 
-      // Automatic drift engages when steering hard at speed for a short moment (or immediately if holding drift key)
-      if (kart.grounded && kart.speed > 16.5 && !kart.drifting && Math.abs(steerInput) > 0.52) {
+      // Automatic drift only engages on firm, sustained turns at high speed so normal steering stays silky smooth
+      if (kart.grounded && kart.speed > 20.0 && !kart.drifting && Math.abs(steerInput) > 0.78) {
         kart.turnHoldTimer += dt;
-      } else if (Math.abs(steerInput) < 0.35 || !kart.grounded || kart.speed <= 13) {
+      } else if (Math.abs(steerInput) < 0.55 || !kart.grounded || kart.speed <= 16) {
         kart.turnHoldTimer = 0;
       }
 
-      const wantAutoDrift = kart.turnHoldTimer >= 0.24 && Math.abs(steerInput) > 0.52;
+      const wantAutoDrift = kart.turnHoldTimer >= 0.36 && Math.abs(steerInput) > 0.78;
       if (kart.grounded && (input.drift || wantAutoDrift) && kart.speed > 13.0 && !kart.drifting && Math.abs(steerInput) > 0.25) {
         kart.drifting = true;
         kart.driftDir = steerInput > 0 ? 1 : -1;
@@ -467,7 +474,7 @@ export function stepKartPhysics(
       }
 
       if (kart.drifting) {
-        const sameTurnHeld = Math.sign(steerInput) === kart.driftDir && Math.abs(steerInput) > 0.2;
+        const sameTurnHeld = Math.sign(steerInput) === kart.driftDir && Math.abs(steerInput) > 0.22;
         const stillDrifting = kart.speed > 9.0 && kart.grounded && (input.drift || sameTurnHeld);
         if (stillDrifting) {
           const inwardBonus = sameTurnHeld
@@ -479,9 +486,9 @@ export function stepKartPhysics(
           kart.driftCharge += dt * inwardBonus * chargeRate;
           kart.driftTier = getDriftTier(kart.driftCharge);
 
-          const arcMag = 0.68 + 0.72 * Math.max(0.15, Math.abs(kart.steerAngle));
-          kart.heading += kart.driftDir * arcMag * baseHandle * 0.76 * dt;
-          kart.visualSteer = dampScalar(kart.visualSteer, kart.driftDir * 0.52 + kart.steerAngle * 0.22, 11, dt);
+          const arcMag = 0.64 + 0.68 * Math.max(0.15, Math.abs(kart.steerAngle));
+          kart.heading += kart.driftDir * arcMag * baseHandle * 0.72 * dt;
+          kart.visualSteer = dampScalar(kart.visualSteer, kart.driftDir * 0.48 + kart.steerAngle * 0.2, 10, dt);
         } else {
           if (kart.driftTier > 0) {
             const boost = getDriftReleaseBoost(kart.driftTier);
@@ -581,7 +588,8 @@ export function stepKartPhysics(
           kart.speed = Math.max(-13, kart.speed - accel * 0.68 * dt);
         }
       } else {
-        kart.speed = dampScalar(kart.speed, 0, kart.onIce ? 1.1 : 2.8, dt);
+        // Smooth coasting inertia when releasing the joystick
+        kart.speed = dampScalar(kart.speed, 0, kart.onIce ? 0.45 : 0.92, dt);
       }
     } else if (kart.stallTimer > 0) {
       kart.speed = dampScalar(kart.speed, 0, 5.0, dt);
@@ -593,8 +601,8 @@ export function stepKartPhysics(
   const fz = -Math.cos(kart.heading);
   const rx = -fz;
   const rz = fx;
-  const targetLat = kart.drifting ? -kart.driftDir * kart.speed * 0.16 : 0;
-  kart.lateralSpeed = dampScalar(kart.lateralSpeed, targetLat, kart.onIce ? 2.4 : 8.5, dt);
+  const targetLat = kart.drifting ? -kart.driftDir * kart.speed * 0.1 : 0;
+  kart.lateralSpeed = dampScalar(kart.lateralSpeed, targetLat, kart.onIce ? 2.6 : 10.5, dt);
 
   kart.x += (fx * kart.speed + rx * kart.lateralSpeed) * dt;
   kart.z += (fz * kart.speed + rz * kart.lateralSpeed) * dt;
@@ -616,11 +624,11 @@ export function stepKartPhysics(
     const tangentHeading = computeTrackHeading(afterNear.sample);
     const diff = normalizeAngleDiff(tangentHeading - kart.heading);
     const outwardDot = fx * (afterNear.sample.rx * sign) + fz * (afterNear.sample.rz * sign);
-    kart.heading += diff * (outwardDot > 0.25 ? 0.56 : 0.34);
+    kart.heading += diff * (outwardDot > 0.25 ? 0.44 : 0.28);
     kart.lateralSpeed *= 0.25;
     if (outwardDot > 0.2 && Math.abs(kart.speed) > 9 && kart.obstacleCooldown <= 0) {
       events.wallHit = Math.min(1, Math.abs(kart.speed) / 36);
-      kart.speed *= 0.86;
+      kart.speed *= 0.9;
       kart.obstacleCooldown = 0.26;
     } else if (outwardDot > 0.05) {
       kart.speed *= 0.985;
@@ -956,12 +964,13 @@ export function stepKartBattlePhysics(
     kart.drifting = false;
     kart.turnHoldTimer = 0;
   } else {
-    const steerInput =
+    const rawSteerInput =
       input.steerAnalog !== undefined && Math.abs(input.steerAnalog) > 0.02
         ? Math.max(-1, Math.min(1, input.steerAnalog))
         : (input.left ? 1 : 0) - (input.right ? 1 : 0);
-    kart.steerAngle = dampScalar(kart.steerAngle, steerInput, Math.abs(steerInput) > 0.05 ? 12.5 : 18.0, dt);
-    const baseHandle = computeHandlingFromStats(kart.stats) * 1.15;
+    const steerInput = applySteerCurve(rawSteerInput);
+    kart.steerAngle = dampScalar(kart.steerAngle, steerInput, Math.abs(steerInput) > 0.05 ? 9.5 : 15.0, dt);
+    const baseHandle = computeHandlingFromStats(kart.stats) * 1.1;
 
     if (input.driftJustPressed && kart.grounded && kart.speed > 8) {
       kart.vy = Math.max(kart.vy, 5.4);
@@ -970,13 +979,13 @@ export function stepKartBattlePhysics(
       events.jumped = true;
     }
 
-    if (kart.grounded && kart.speed > 12 && !kart.drifting && Math.abs(steerInput) > 0.52) {
+    if (kart.grounded && kart.speed > 15 && !kart.drifting && Math.abs(steerInput) > 0.78) {
       kart.turnHoldTimer += dt;
-    } else if (Math.abs(steerInput) < 0.35 || !kart.grounded || kart.speed <= 10) {
+    } else if (Math.abs(steerInput) < 0.55 || !kart.grounded || kart.speed <= 12) {
       kart.turnHoldTimer = 0;
     }
 
-    const wantAutoDrift = kart.turnHoldTimer >= 0.24 && Math.abs(steerInput) > 0.52;
+    const wantAutoDrift = kart.turnHoldTimer >= 0.36 && Math.abs(steerInput) > 0.78;
     if (kart.grounded && (input.drift || wantAutoDrift) && kart.speed > 11 && !kart.drifting && Math.abs(steerInput) > 0.25) {
       kart.drifting = true;
       kart.driftDir = steerInput > 0 ? 1 : -1;
@@ -986,12 +995,12 @@ export function stepKartBattlePhysics(
     }
 
     if (kart.drifting) {
-      const sameTurnHeld = Math.sign(steerInput) === kart.driftDir && Math.abs(steerInput) > 0.2;
+      const sameTurnHeld = Math.sign(steerInput) === kart.driftDir && Math.abs(steerInput) > 0.22;
       if (kart.speed > 7 && kart.grounded && (input.drift || sameTurnHeld)) {
         kart.driftCharge += dt * (sameTurnHeld ? 0.95 + Math.abs(steerInput) * 0.6 : 0.85);
         kart.driftTier = getDriftTier(kart.driftCharge);
-        kart.heading += kart.driftDir * (0.85 + Math.abs(kart.steerAngle) * 0.6) * baseHandle * 0.72 * dt;
-        kart.visualSteer = dampScalar(kart.visualSteer, kart.driftDir * 0.52, 11, dt);
+        kart.heading += kart.driftDir * (0.8 + Math.abs(kart.steerAngle) * 0.56) * baseHandle * 0.68 * dt;
+        kart.visualSteer = dampScalar(kart.visualSteer, kart.driftDir * 0.48, 10, dt);
       } else {
         if (kart.driftTier > 0) {
           const b = getDriftReleaseBoost(kart.driftTier);
@@ -1007,10 +1016,10 @@ export function stepKartBattlePhysics(
         kart.turnHoldTimer = 0;
       }
     } else {
-      const speedFactor = Math.min(1, Math.abs(kart.speed) / 10);
+      const speedFactor = Math.min(1, Math.abs(kart.speed) / 12);
       const revSign = kart.speed < -0.5 ? -1 : 1;
       kart.heading += kart.steerAngle * baseHandle * speedFactor * revSign * dt;
-      kart.visualSteer = dampScalar(kart.visualSteer, kart.steerAngle * 0.45, 14, dt);
+      kart.visualSteer = dampScalar(kart.visualSteer, kart.steerAngle * 0.42, 13, dt);
     }
 
     let topSpeed = computeBaseTopSpeedFromStats(kart.stats, engineClass, kart.coins) * 0.9;
@@ -1037,7 +1046,7 @@ export function stepKartBattlePhysics(
     } else if (input.brake) {
       kart.speed = kart.speed > 1 ? Math.max(0, kart.speed - accel * 1.9 * dt) : Math.max(-14, kart.speed - accel * 0.8 * dt);
     } else {
-      kart.speed = dampScalar(kart.speed, 0, 3.4, dt);
+      kart.speed = dampScalar(kart.speed, 0, 1.1, dt);
     }
   }
 

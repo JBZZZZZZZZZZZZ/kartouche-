@@ -177,8 +177,9 @@ export const GameHud: React.FC<GameHudProps> = React.memo(({
 
   // Central 360° analog thumb joystick:
   // drag UP => driveAnalog +1 (accelerate), DOWN => -1 (brake/reverse), LEFT => steerAnalog +1, RIGHT => -1
+  // When rotated (top split-screen face-to-face cell with CSS rotate-180), viewport dx/dy are inverted.
   const handleJoystickPointer = useCallback(
-    (localIdx: number, e: React.PointerEvent<HTMLDivElement>) => {
+    (localIdx: number, e: React.PointerEvent<HTMLDivElement>, rotated = false) => {
       if (e.type === 'pointerdown') {
         e.preventDefault();
         e.currentTarget.setPointerCapture(e.pointerId);
@@ -195,6 +196,10 @@ export const GameHud: React.FC<GameHudProps> = React.memo(({
       const maxR = Math.max(22, rect.width * 0.36);
       let dx = e.clientX - cx;
       let dy = e.clientY - cy;
+      if (rotated) {
+        dx = -dx;
+        dy = -dy;
+      }
       const dist = Math.hypot(dx, dy);
       if (dist > maxR) {
         dx = (dx / dist) * maxR;
@@ -203,8 +208,19 @@ export const GameHud: React.FC<GameHudProps> = React.memo(({
       const nx = dx / maxR;
       const ny = dy / maxR;
       setJoystickPos((prev) => ({ ...prev, [localIdx]: { x: nx, y: ny } }));
-      // Physics convention: +1 = left, -1 = right; driveAnalog: +1 = forward (up), -1 = reverse (down)
-      onTouchJoystick(localIdx, Math.abs(nx) < 0.08 ? 0 : -nx, Math.abs(ny) < 0.12 ? 0 : -ny);
+      // Physics convention: +1 = left, -1 = right; driveAnalog: +1 = forward, -1 = reverse
+      const distNorm = Math.hypot(nx, ny);
+      const steerOut = Math.abs(nx) < 0.08 ? 0 : -nx;
+      let driveOut = 0;
+      if (distNorm >= 0.14) {
+        if (ny <= 0.18) {
+          // Maintain smooth forward momentum while turning left/right so cornering never stalls the kart
+          driveOut = Math.min(1, Math.max(-ny, Math.abs(nx) * 0.78));
+        } else {
+          driveOut = -Math.min(1, (ny - 0.14) / 0.86);
+        }
+      }
+      onTouchJoystick(localIdx, steerOut, driveOut);
     },
     [onTouchJoystick]
   );
@@ -332,7 +348,14 @@ export const GameHud: React.FC<GameHudProps> = React.memo(({
     </div>
   );
 
-  const renderTouchControls = (localIdx: number, colorHex: string, compact = false, showItemButton = false, hud?: PlayerHudSnapshot) => {
+  const renderTouchControls = (
+    localIdx: number,
+    colorHex: string,
+    compact = false,
+    showItemButton = false,
+    hud?: PlayerHudSnapshot,
+    rotated = false
+  ) => {
     const brakeOn = Boolean(activeBtns[`${localIdx}:brake`]);
     const joy = joystickPos[localIdx] ?? { x: 0, y: 0 };
     const joySize = compact ? 'h-[96px] w-[96px]' : 'h-[132px] w-[132px]';
@@ -394,13 +417,13 @@ export const GameHud: React.FC<GameHudProps> = React.memo(({
           <div
             role="application"
             aria-label={`Joystick 360° de conduite joueur ${localIdx + 1}`}
-            onPointerDown={(e) => handleJoystickPointer(localIdx, e)}
+            onPointerDown={(e) => handleJoystickPointer(localIdx, e, rotated)}
             onPointerMove={(e) => {
-              if (e.currentTarget.hasPointerCapture(e.pointerId)) handleJoystickPointer(localIdx, e);
+              if (e.currentTarget.hasPointerCapture(e.pointerId)) handleJoystickPointer(localIdx, e, rotated);
             }}
-            onPointerUp={(e) => handleJoystickPointer(localIdx, e)}
-            onPointerCancel={(e) => handleJoystickPointer(localIdx, e)}
-            onLostPointerCapture={(e) => handleJoystickPointer(localIdx, e)}
+            onPointerUp={(e) => handleJoystickPointer(localIdx, e, rotated)}
+            onPointerCancel={(e) => handleJoystickPointer(localIdx, e, rotated)}
+            onLostPointerCapture={(e) => handleJoystickPointer(localIdx, e, rotated)}
             className={`touch-game relative flex ${joySize} items-center justify-center rounded-full border-2 bg-[#0b1018]/78 transition-shadow ${joyRingClass}`}
           >
             {/* Crosshair axes */}
@@ -677,7 +700,7 @@ export const GameHud: React.FC<GameHudProps> = React.memo(({
 
           {/* Bottom touch bar */}
           <div className="flex w-full items-end">
-            {renderTouchControls(localIdx, hud.paintHex, compact, isTouchDevice, hud)}
+            {renderTouchControls(localIdx, hud.paintHex, compact, isTouchDevice, hud, rotateTop)}
           </div>
         </div>
       );

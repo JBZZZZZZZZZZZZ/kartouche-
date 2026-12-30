@@ -410,9 +410,13 @@ export const MultiDeviceModal: React.FC<MultiDeviceModalProps> = ({
             <button
               type="button"
               onClick={onOpenGarage}
-              className="min-h-[42px] rounded-lg border border-white/15 bg-white/5 px-4 text-xs font-semibold text-slate-100 hover:border-amber-400 cursor-pointer"
+              className={`min-h-[42px] rounded-lg px-4 text-xs font-semibold cursor-pointer ${
+                mySeat.split
+                  ? 'border border-cyan-400/60 bg-cyan-400/15 text-cyan-200 hover:bg-cyan-400/25'
+                  : 'border border-white/15 bg-white/5 text-slate-100 hover:border-amber-400'
+              }`}
             >
-              Pilotes & véhicules
+              {mySeat.split ? 'Choisir en écran scindé' : 'Pilotes & véhicules'}
             </button>
             <button
               type="button"

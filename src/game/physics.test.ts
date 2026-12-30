@@ -303,7 +303,7 @@ test('autoThrottle defaults to false, guardrail clamps strictly inside visual ra
     `Kart must stay inside visual rail (+4.3), got lateral offset ${nearest.distXZ.toFixed(2)} vs roadHalfWidth ${stadium.roadHalfWidth}`
   );
 
-  // Joystick analog throttle accelerates, releasing coasts down
+  // Joystick analog throttle accelerates, releasing coasts down smoothly with natural inertia
   const j = createInitialKartState({
     id: 0, name: 'P1', isHuman: true, playerSlot: 0, characterId: 'maya',
     personality: 'line', kartId: 'falcon', paintHex: '#fff', accentHex: '#fff',
@@ -314,10 +314,32 @@ test('autoThrottle defaults to false, guardrail clamps strictly inside visual ra
   }
   const peakSpeed = j.speed;
   assert.ok(peakSpeed > 18, `Analog joystick throttle should accelerate, got ${peakSpeed.toFixed(2)}`);
-  for (let i = 0; i < 40; i++) {
+  for (let i = 0; i < 27; i++) {
     stepKartPhysics(j, { ...NO_INPUT, throttle: false, throttleAnalog: 0 }, samples, stadium, '150cc', 3, 1 + i / 60, 1 / 60);
   }
-  assert.ok(j.speed < peakSpeed * 0.5, `Releasing joystick should coast down (${j.speed.toFixed(2)} vs ${peakSpeed.toFixed(2)})`);
+  assert.ok(
+    j.speed > peakSpeed * 0.6,
+    `Kart should keep smooth inertia after 0.45s coasting (${j.speed.toFixed(2)} vs ${peakSpeed.toFixed(2)})`
+  );
+  for (let i = 0; i < 63; i++) {
+    stepKartPhysics(j, { ...NO_INPUT, throttle: false, throttleAnalog: 0 }, samples, stadium, '150cc', 3, 1.45 + i / 60, 1 / 60);
+  }
+  assert.ok(
+    j.speed < peakSpeed * 0.45,
+    `Releasing joystick should eventually coast down (${j.speed.toFixed(2)} vs ${peakSpeed.toFixed(2)})`
+  );
+
+  // Moderate steering must NOT hijack the kart into auto-drift
+  const steerKart = createInitialKartState({
+    id: 0, name: 'P1', isHuman: true, playerSlot: 0, characterId: 'maya',
+    personality: 'line', kartId: 'falcon', paintHex: '#fff', accentHex: '#fff',
+    startSample: samples[10], row: 0, colOffset: 0,
+  });
+  steerKart.speed = 26;
+  for (let i = 0; i < 45; i++) {
+    stepKartPhysics(steerKart, { ...NO_INPUT, throttle: true, steerAnalog: 0.45 }, samples, stadium, '150cc', 3, i / 60, 1 / 60);
+  }
+  assert.equal(steerKart.drifting, false, 'moderate steering should stay smooth without forcing auto-drift');
 
   // On-track obstacle deflection & cooldown (prevent sticking and chained spinouts)
   const canyon = getCircuitById('canyon');
