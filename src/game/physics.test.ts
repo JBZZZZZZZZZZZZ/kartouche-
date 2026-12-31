@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { CHARACTERS, CIRCUITS, getCharacterPaint, getCircuitById } from './catalog';
+import { CHARACTERS, CIRCUITS, KART_CHASSIS, getCharacterPaint, getCircuitById } from './catalog';
 import {
   allocateDevices,
   buildTrackSamples,
@@ -15,6 +15,8 @@ import { CUPS, MAX_RACE_COINS } from './catalog';
 import {
   advanceKartItemQueue,
   BATTLE_ARENA_RADIUS,
+  buildAiControlInput,
+  clampKartInsideGuardrail,
   computeBaseTopSpeedFromStats,
   createInitialKartState,
   evaluateMedal,
@@ -22,10 +24,13 @@ import {
   getDriftReleaseBoost,
   getDriftTier,
   grantItemToKart,
+  GUARDRAIL_WALL_PAD,
   isRearGuardItem,
+  OFFROAD_RAIL_OFFSET,
   recoverKartToTrack,
   resolveKartCollisions,
   rollWeightedItem,
+  sampleOffroadHeightOffset,
   sortKartsByRank,
   sortKartsForBattle,
   stepKartBattlePhysics,
@@ -284,7 +289,7 @@ test('autoThrottle defaults to false, guardrail clamps strictly inside visual ra
   const fresh = createDefaultCareer();
   assert.equal(fresh.autoThrottle, false);
 
-  // Guardrail containment on flat circuit (stadium has guardrails visually at roadHalfWidth + 4.3)
+  // Guardrail containment on flat circuit (guardrails visually at roadHalfWidth + OFFROAD_RAIL_OFFSET = +9.2m)
   const stadium = getCircuitById('stadium');
   const samples = buildTrackSamples(stadium, 260);
   const k = createInitialKartState({
@@ -293,9 +298,9 @@ test('autoThrottle defaults to false, guardrail clamps strictly inside visual ra
     startSample: samples[30], row: 0, colOffset: 0,
   });
   const s30 = samples[30];
-  // Aim kart straight outward toward right guardrail at high speed
-  k.x = s30.x + s30.rx * (stadium.roadHalfWidth + 2.8);
-  k.z = s30.z + s30.rz * (stadium.roadHalfWidth + 2.8);
+  // Aim kart straight outward toward right guardrail across wide off-road shoulder at high speed
+  k.x = s30.x + s30.rx * (stadium.roadHalfWidth + GUARDRAIL_WALL_PAD + 0.5);
+  k.z = s30.z + s30.rz * (stadium.roadHalfWidth + GUARDRAIL_WALL_PAD + 0.5);
   k.heading = Math.atan2(-s30.rx, -s30.rz);
   k.speed = 32;
   for (let i = 0; i < 10; i++) {
@@ -303,8 +308,26 @@ test('autoThrottle defaults to false, guardrail clamps strictly inside visual ra
   }
   const nearest = findNearestTrackSample(samples, k.x, k.z);
   assert.ok(
-    nearest.distXZ <= stadium.roadHalfWidth + 3.25,
-    `Kart must stay inside visual rail (+4.3), got lateral offset ${nearest.distXZ.toFixed(2)} vs roadHalfWidth ${stadium.roadHalfWidth}`
+    nearest.distXZ <= stadium.roadHalfWidth + GUARDRAIL_WALL_PAD + 0.1,
+    `Kart must stay cleanly inside visual rail (+${OFFROAD_RAIL_OFFSET}), got lateral offset ${nearest.distXZ.toFixed(2)} vs roadHalfWidth ${stadium.roadHalfWidth}`
+  );
+
+  // Pack hit right against the rail must remain clamped inside wallLimit after re-clamp
+  const heavy = createInitialKartState({
+    id: 1, name: 'REX', isHuman: false, playerSlot: 1, characterId: 'rex',
+    personality: 'aggressive', kartId: 'titan-quad', paintHex: '#fff', accentHex: '#fff',
+    startSample: s30, row: 0, colOffset: 0,
+  });
+  k.x = s30.x + s30.rx * (stadium.roadHalfWidth + GUARDRAIL_WALL_PAD - 0.05);
+  k.z = s30.z + s30.rz * (stadium.roadHalfWidth + GUARDRAIL_WALL_PAD - 0.05);
+  heavy.x = s30.x + s30.rx * (stadium.roadHalfWidth + GUARDRAIL_WALL_PAD - 1.3);
+  heavy.z = s30.z + s30.rz * (stadium.roadHalfWidth + GUARDRAIL_WALL_PAD - 1.3);
+  resolveKartCollisions([k, heavy]);
+  clampKartInsideGuardrail(k, samples, stadium);
+  const afterPack = findNearestTrackSample(samples, k.x, k.z);
+  assert.ok(
+    afterPack.distXZ <= stadium.roadHalfWidth + GUARDRAIL_WALL_PAD + 0.1,
+    `Pack hit must never embed kart into guardrail, got lateral offset ${afterPack.distXZ.toFixed(2)}`
   );
 
   // Joystick analog throttle accelerates, releasing coasts down smoothly with natural inertia
@@ -376,4 +399,42 @@ test('autoThrottle defaults to false, guardrail clamps strictly inside visual ra
     assert.equal(paint.accentHex, ch.helmetHex, `Vehicle accent color for ${ch.id} must match helmetHex`);
   }
 });
+
+test('all 6 vehicle archetypes are balanced (42-43 total), mountain circuits define tunnels, off-road dunes oscillate, and AI auto-recovers from wall stall', () => {
+  for (const kc of KART_CHASSIS) {
+    const s = kc.stats;
+    const total = s.topSpeed + s.accel + s.handling + s.drift + s.weight + s.offroad;
+    assert.ok(total >= 42 && total <= 43, `Vehicle ${kc.id} stat total should be 42-43, got ${total}`);
+  }
+
+  for (const cid of ['canyon', 'alpine', 'volcano']) {
+    const c = getCircuitById(cid);
+    assert.ok(c.tunnelZones && c.tunnelZones.length >= 2, `Circuit ${cid} should include illuminated tunnelZones`);
+  }
+
+  const canyon = getCircuitById('canyon');
+  const samples = buildTrackSamples(canyon, 240);
+  const hCenter = sampleOffroadHeightOffset(canyon.roadHalfWidth, canyon.roadHalfWidth, samples[20], 1, 'canyon');
+  const hMid = sampleOffroadHeightOffset(canyon.roadHalfWidth + 4.5, canyon.roadHalfWidth, samples[20], 1, 'canyon');
+  assert.equal(hCenter, 0);
+  assert.ok(Math.abs(hMid) > 0, 'off-road dune height offset should undulate cleanly across wide shoulder');
+
+  // AI pinned near outer rail at 0 speed triggers reverse/unwedge maneuver cleanly
+  const bot = createInitialKartState({
+    id: 2, name: 'BOT', isHuman: false, playerSlot: 2, characterId: 'soren',
+    personality: 'line', kartId: 'falcon', paintHex: '#10b981', accentHex: '#fff',
+    startSample: samples[40], row: 0, colOffset: 0,
+  });
+  bot.x = samples[40].x + samples[40].rx * (canyon.roadHalfWidth + 6.5);
+  bot.z = samples[40].z + samples[40].rz * (canyon.roadHalfWidth + 6.5);
+  bot.speed = 0.5;
+  for (let i = 0; i < 75; i++) {
+    stepKartPhysics(bot, { ...NO_INPUT, throttle: true }, samples, canyon, '150cc', 3, i / 60, 1 / 60);
+    bot.speed = 0.5; // simulate pinned against wall
+  }
+  assert.ok(bot.aiRecoverTimer > 0, 'AI stuck near wall should enter reverse/unwedge recovery');
+  const recInput = buildAiControlInput(bot, samples, '150cc', 0, 1 / 60);
+  assert.equal(recInput.brake, true, 'AI in stuck recovery should reverse away from guardrail');
+});
+
 

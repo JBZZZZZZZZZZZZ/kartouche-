@@ -277,6 +277,9 @@ export function createInitialKartState(params: {
     laneOffset: ((params.id % 3) - 1) * 2.2,
     aiLaneTimer: 1.5 + params.id * 0.7,
     aiItemDelay: 2.0,
+    aiStuckTimer: 0,
+    aiRecoverTimer: 0,
+    aiRecoverSide: 0,
     trickDoneInAir: false,
     lastPadHitTime: -10,
     lastSafeX: x,
@@ -607,48 +610,61 @@ export function stepKartPhysics(
   kart.x += (fx * kart.speed + rx * kart.lateralSpeed) * dt;
   kart.z += (fz * kart.speed + rz * kart.lateralSpeed) * dt;
 
-  // Guardrail / Drop-off Edge Physics
-  // Visual guardrail mesh in sceneBuilder.ts sits at trackHalfW + 4.3, so clamp strictly inside it (+3.15)
+  // Guardrail Containment (single source of truth shared with sceneBuilder.ts)
+  // Visual guardrail center sits at trackHalfW + OFFROAD_RAIL_OFFSET (9.2m wide off-road shoulder!).
+  // Wide vehicles (buggy/quad/bolide) have wheel outer edges ~1.55m from kart center, so clamp at +7.4m!
   const afterNear = findNearestTrackSample(samples, kart.x, kart.z, nearest.index);
-  const wallLimit = trackHalfW + 3.15;
-  const fallLimit = trackHalfW + 5.2;
+  const wallLimit = trackHalfW + GUARDRAIL_WALL_PAD;
 
-  const isElevatedDrop =
-    afterNear.sample.y > 4.5 &&
-    (circuit.biome === 'coast' || circuit.biome === 'volcano' || circuit.biome === 'canyon' || circuit.biome === 'alpine');
-  if (!isElevatedDrop && afterNear.distXZ > wallLimit) {
+  if (afterNear.distXZ > wallLimit) {
     const sign = afterNear.signedLateral >= 0 ? 1 : -1;
     kart.x = afterNear.sample.x + afterNear.sample.rx * sign * wallLimit;
     kart.z = afterNear.sample.z + afterNear.sample.rz * sign * wallLimit;
-    // Slide cleanly along the guardrail tangent without clipping inside or stalling
+    // Slide cleanly along guardrail tangent with a soft inward bounce so karts never stick or clip
     const tangentHeading = computeTrackHeading(afterNear.sample);
     const diff = normalizeAngleDiff(tangentHeading - kart.heading);
     const outwardDot = fx * (afterNear.sample.rx * sign) + fz * (afterNear.sample.rz * sign);
-    kart.heading += diff * (outwardDot > 0.25 ? 0.44 : 0.28);
-    kart.lateralSpeed *= 0.25;
-    if (outwardDot > 0.2 && Math.abs(kart.speed) > 9 && kart.obstacleCooldown <= 0) {
+    kart.heading += diff * (outwardDot > 0.25 ? 0.52 : 0.34);
+    kart.lateralSpeed = -sign * Math.max(2.6, Math.abs(kart.lateralSpeed) * 0.45);
+    if (outwardDot > 0.18 && Math.abs(kart.speed) > 9 && kart.obstacleCooldown <= 0) {
       events.wallHit = Math.min(1, Math.abs(kart.speed) / 36);
       kart.speed *= 0.9;
       kart.obstacleCooldown = 0.26;
     } else if (outwardDot > 0.05) {
       kart.speed *= 0.985;
     }
-  } else if (isElevatedDrop && afterNear.distXZ > fallLimit && kart.y <= afterNear.sample.y + 1.2) {
-    // Kart slipped off elevated shoulder side — falls with gravity until auto-recovered!
-    if (!kart.fallen) {
-      kart.fallen = true;
-      kart.grounded = false;
-      events.fellOffTrack = true;
+  }
+
+  // AI anti-stuck safety escalation: if a bot stays wedged at low speed for >3.2s, lift cleanly onto road center
+  if (!kart.isHuman && !kart.fallen && kart.spinoutTimer <= 0 && kart.freezeTimer <= 0) {
+    const pinnedLow = Math.abs(kart.speed) < 3.6 && (afterNear.distXZ > trackHalfW * 0.85 || input.throttle);
+    if (pinnedLow) {
+      kart.aiStuckTimer += dt;
+      if (kart.aiStuckTimer > 1.05 && kart.aiRecoverTimer <= 0) {
+        kart.aiRecoverTimer = 0.85;
+        kart.aiRecoverSide = afterNear.signedLateral >= 0 ? 1 : -1;
+      }
+      if (kart.aiStuckTimer > 3.2) {
+        recoverKartToTrack(kart, samples);
+        kart.aiStuckTimer = 0;
+        kart.aiRecoverTimer = 0;
+        events.recovered = true;
+      }
+    } else if (Math.abs(kart.speed) > 8.5) {
+      kart.aiStuckTimer = Math.max(0, kart.aiStuckTimer - dt * 2.2);
     }
   }
 
-  // Vertical elevation, jumps, falling & auto-recovery
+  // Vertical elevation, off-road dunes/bumps, jumps, falling & auto-recovery
   const onRoadAfter = afterNear.distXZ <= trackHalfW + 1.0;
+  const offroadBump = onRoadAfter
+    ? 0
+    : sampleOffroadHeightOffset(afterNear.distXZ, trackHalfW, afterNear.sample, afterNear.signedLateral >= 0 ? 1 : -1, circuit.biome);
   const groundY = kart.fallen
     ? -8.0 // falls down the cliff/water/lava until auto-recovery threshold triggers!
     : onRoadAfter
     ? afterNear.sample.y
-    : afterNear.sample.y - 0.14;
+    : afterNear.sample.y + offroadBump;
 
   // Jump ramp detection
   if (kart.grounded && kart.speed > 14 && !kart.fallen) {
@@ -792,6 +808,31 @@ export function stepKartPhysics(
   return events;
 }
 
+export const OFFROAD_RAIL_OFFSET = 9.2;
+export const GUARDRAIL_WALL_PAD = 7.4;
+
+/**
+ * Shared procedural dune/bump height offset across the wide (+9.2m) off-road shoulder band
+ * so visual terrain undulations and kart wheel height stay cleanly aligned.
+ */
+export function sampleOffroadHeightOffset(
+  distFromCenter: number,
+  roadHalfW: number,
+  sample: TrackSample,
+  side: -1 | 1,
+  biome: CircuitDef['biome']
+): number {
+  const out = distFromCenter - roadHalfW;
+  if (out <= 0.6) return 0;
+  const tOut = Math.max(0, Math.min(1, (out - 0.6) / (OFFROAD_RAIL_OFFSET - 0.8)));
+  const envelope = Math.sin(tOut * Math.PI);
+  const amp = biome === 'desert' || biome === 'canyon' || biome === 'beach' ? 0.95 : biome === 'stadium' || biome === 'city' ? 0.18 : 0.62;
+  const wave =
+    Math.sin(sample.t * Math.PI * 2 * 18 + side * 1.4) * 0.55 +
+    Math.sin(sample.t * Math.PI * 2 * 37 - side * 2.1 + tOut * 2.8) * 0.45;
+  return -0.14 + Math.max(-0.22, wave * amp * envelope);
+}
+
 export function buildAiControlInput(
   kart: KartPhysicsState,
   samples: TrackSample[],
@@ -803,21 +844,45 @@ export function buildAiControlInput(
   kart.aiLaneTimer -= dt;
   if (kart.aiLaneTimer <= 0) {
     kart.aiLaneTimer = 2.0 + Math.random() * 2.5;
-    kart.laneOffset = (Math.random() - 0.5) * 7.2;
+    kart.laneOffset = (Math.random() - 0.5) * 6.8;
   }
 
-  const lookAhead = kart.personality === 'line' ? 0.03 : 0.025;
-  const targetSample = sampleTrackAtT(samples, kart.trackT + lookAhead);
-  const farSample = sampleTrackAtT(samples, kart.trackT + 0.055);
+  // If currently executing an anti-stuck reverse/unwedge maneuver, back out & turn inward cleanly
+  if (kart.aiRecoverTimer > 0) {
+    kart.aiRecoverTimer = Math.max(0, kart.aiRecoverTimer - dt);
+    const steerInward = kart.aiRecoverSide >= 0 ? 1 : -1;
+    return {
+      throttle: false,
+      brake: true,
+      left: steerInward < 0,
+      right: steerInward > 0,
+      steerAnalog: steerInward * 0.9,
+      drift: false,
+      useItem: false,
+      itemJustPressed: false,
+      driftJustPressed: false,
+    };
+  }
 
-  const tx = targetSample.x + targetSample.rx * kart.laneOffset;
-  const tz = targetSample.z + targetSample.rz * kart.laneOffset;
+  const near = findNearestTrackSample(samples, kart.x, kart.z, Math.floor(kart.trackT * samples.length));
+  const roadHalfGuess = 11.8;
+  const offCenterRatio = near.distXZ / roadHalfGuess;
+
+  // Strongly pull target lane back to asphalt centerline whenever pushed wide or hugging rails
+  const safeLane = offCenterRatio > 0.68 ? 0 : Math.max(-5.8, Math.min(5.8, kart.laneOffset));
+  const lookAhead = offCenterRatio > 0.72 ? 0.018 : kart.personality === 'line' ? 0.03 : 0.025;
+  const targetSample = sampleTrackAtT(samples, near.t + lookAhead);
+  const farSample = sampleTrackAtT(samples, near.t + 0.055);
+
+  const tx = targetSample.x + targetSample.rx * safeLane;
+  const tz = targetSample.z + targetSample.rz * safeLane;
   const desiredHeading = Math.atan2(-(tx - kart.x), -(tz - kart.z));
   const diff = normalizeAngleDiff(desiredHeading - kart.heading);
 
   const sharpCorner =
     Math.abs(normalizeAngleDiff(computeTrackHeading(farSample) - computeTrackHeading(targetSample))) > 0.42;
-  const shouldDrift = kart.personality === 'drift' && sharpCorner && kart.speed > 21;
+  const shouldDrift =
+    kart.personality === 'drift' && sharpCorner && kart.speed > 21 && offCenterRatio < 0.72;
   const throttle = rubberBandOffset > -0.25 || kart.speed < 29 * cls.aiSkill;
 
   let itemJustPressed = false;
@@ -829,11 +894,14 @@ export function buildAiControlInput(
     }
   }
 
+  const steerAnalog = Math.max(-1, Math.min(1, diff * (offCenterRatio > 0.72 ? 2.8 : 2.1)));
+
   return {
     throttle,
     brake: false,
     left: diff > 0.055,
     right: diff < -0.055,
+    steerAnalog,
     drift: shouldDrift,
     useItem: itemJustPressed,
     itemJustPressed,
@@ -897,6 +965,28 @@ export function resolveKartCollisions(karts: KartPhysicsState[]): { a: number; b
     }
   }
   return hits;
+}
+
+/**
+ * Re-clamps a kart strictly inside the inner guardrail clearance after pack kart-to-kart pushes.
+ * Prevents wide vehicles or pack hits from visually embedding wheels into kerbs/barriers.
+ */
+export function clampKartInsideGuardrail(
+  kart: KartPhysicsState,
+  samples: TrackSample[],
+  circuit: CircuitDef
+): boolean {
+  if (kart.fallen || samples.length === 0) return false;
+  const near = findNearestTrackSample(samples, kart.x, kart.z, Math.floor(kart.trackT * samples.length));
+
+  const wallLimit = circuit.roadHalfWidth + GUARDRAIL_WALL_PAD;
+  if (near.distXZ <= wallLimit) return false;
+
+  const sign = near.signedLateral >= 0 ? 1 : -1;
+  kart.x = near.sample.x + near.sample.rx * sign * wallLimit;
+  kart.z = near.sample.z + near.sample.rz * sign * wallLimit;
+  kart.lateralSpeed = -sign * Math.max(2.0, Math.abs(kart.lateralSpeed) * 0.4);
+  return true;
 }
 
 export function sortKartsByRank(karts: KartPhysicsState[]): KartPhysicsState[] {

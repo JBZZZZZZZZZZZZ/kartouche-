@@ -28,6 +28,7 @@ import {
 import type {
   CameraMode,
   GameMode,
+  ItemThrowDirection,
   ItemType,
   MinimapPoint,
   MinimapRacer,
@@ -51,7 +52,12 @@ interface GameHudProps {
   onToggleAutoThrottle: () => void;
   onCycleCamera: () => void;
   onRecover: (localIdx: number) => void;
-  onTouch: (localIdx: number, ctrl: 'left' | 'right' | 'throttle' | 'brake' | 'drift' | 'item', active: boolean) => void;
+  onTouch: (
+    localIdx: number,
+    ctrl: 'left' | 'right' | 'throttle' | 'brake' | 'drift' | 'item',
+    active: boolean,
+    throwDir?: ItemThrowDirection
+  ) => void;
   onTouchJoystick: (localIdx: number, steerAnalog: number, driveAnalog: number) => void;
 }
 
@@ -126,6 +132,179 @@ function rankSuffix(rank: number): string {
   return rank === 1 ? 'er' : 'e';
 }
 
+const THROWABLE_ITEMS = new Set<ItemType>(['shell', 'red-shell', 'banana', 'ice-flower', 'bob-omb']);
+const ROULETTE_CYCLE: ItemType[] = ['mushroom', 'shell', 'red-shell', 'banana', 'star', 'bob-omb', 'ice-flower', 'feather'];
+
+interface SwipeItemButtonProps {
+  hud: PlayerHudSnapshot;
+  localIdx: number;
+  compact?: boolean;
+  rotated?: boolean;
+  showKeyHint?: boolean;
+  onTrigger: (localIdx: number, dir: ItemThrowDirection) => void;
+}
+
+const SwipeItemButton: React.FC<SwipeItemButtonProps> = ({
+  hud,
+  localIdx,
+  compact = false,
+  rotated = false,
+  showKeyHint = false,
+  onTrigger,
+}) => {
+  const [dragDir, setDragDir] = useState<'none' | 'forward' | 'backward'>('none');
+  const [rouletteIdx, setRouletteIdx] = useState(0);
+  const startRef = React.useRef<{ y: number; active: boolean }>({ y: 0, active: false });
+
+  useEffect(() => {
+    if (!hud.itemSpinning) return;
+    const id = window.setInterval(() => {
+      setRouletteIdx((prev) => (prev + 1) % ROULETTE_CYCLE.length);
+    }, 85);
+    return () => window.clearInterval(id);
+  }, [hud.itemSpinning]);
+
+  const canUse = Boolean(hud.item && !hud.itemSpinning);
+  const isThrowable = Boolean(hud.item && THROWABLE_ITEMS.has(hud.item));
+  const displayedType = hud.itemSpinning ? ROULETTE_CYCLE[rouletteIdx] : hud.item;
+  const meta = displayedType ? ITEM_META[displayedType] : null;
+  const Icon = meta?.Icon;
+
+  const sizeClass = compact ? 'h-14 w-14' : 'h-[74px] w-[74px]';
+  const iconClass = compact ? 'h-6 w-6' : 'h-8 w-8';
+
+  const ringStyle = hud.itemSpinning
+    ? 'border-amber-300/90 bg-slate-950/35 shadow-[0_0_22px_rgba(251,191,36,0.55)] animate-pulse'
+    : canUse
+    ? hud.rearGuardActive
+      ? 'border-emerald-300 bg-emerald-950/30 shadow-[0_0_24px_rgba(52,211,153,0.65)]'
+      : 'border-amber-300 bg-amber-950/28 shadow-[0_0_24px_rgba(251,191,36,0.72)]'
+    : 'border-white/30 bg-slate-950/24';
+
+  const handlePointerDown = (e: React.PointerEvent<HTMLButtonElement>) => {
+    e.preventDefault();
+    e.currentTarget.blur();
+    if (!canUse) return;
+    e.currentTarget.setPointerCapture(e.pointerId);
+    startRef.current = { y: e.clientY, active: true };
+    setDragDir('none');
+  };
+
+  const handlePointerMove = (e: React.PointerEvent<HTMLButtonElement>) => {
+    if (!startRef.current.active) return;
+    let dy = e.clientY - startRef.current.y;
+    if (rotated) dy = -dy;
+    if (isThrowable && dy < -16) {
+      setDragDir('forward');
+    } else if (isThrowable && dy > 16) {
+      setDragDir('backward');
+    } else {
+      setDragDir('none');
+    }
+  };
+
+  const handlePointerEnd = (e: React.PointerEvent<HTMLButtonElement>) => {
+    if (!startRef.current.active) return;
+    startRef.current.active = false;
+    let dy = e.clientY - startRef.current.y;
+    if (rotated) dy = -dy;
+    const chosenDir: ItemThrowDirection =
+      isThrowable && dy < -16 ? 'forward' : isThrowable && dy > 16 ? 'backward' : 'auto';
+    setDragDir('none');
+    if (canUse) onTrigger(localIdx, chosenDir);
+  };
+
+  return (
+    <div className="relative flex flex-col items-center justify-center">
+      {/* Live directional throw indicator during swipe UP */}
+      {isThrowable && canUse && (
+        <div
+          aria-hidden="true"
+          className={`pointer-events-none absolute -top-5 flex items-center gap-0.5 text-[9px] font-black tracking-wider hud-stroke-sm transition-all ${
+            dragDir === 'forward' ? 'scale-110 text-amber-300 opacity-100' : 'text-white/55 opacity-70'
+          }`}
+        >
+          <ChevronUp className="h-3.5 w-3.5" />
+          {dragDir === 'forward' && <span>AVANT</span>}
+        </div>
+      )}
+
+      <button
+        type="button"
+        tabIndex={-1}
+        disabled={!canUse && !hud.itemSpinning}
+        onPointerDown={handlePointerDown}
+        onPointerMove={handlePointerMove}
+        onPointerUp={handlePointerEnd}
+        onPointerCancel={() => {
+          startRef.current.active = false;
+          setDragDir('none');
+        }}
+        aria-label={meta && canUse ? `Utiliser ${meta.label} (glisser haut avant, bas arrière)` : 'Objet'}
+        className={`touch-game pointer-events-auto relative flex ${sizeClass} flex-col items-center justify-center rounded-full border-[3px] transition-transform cursor-pointer ${ringStyle} ${
+          dragDir === 'forward'
+            ? '-translate-y-1.5 scale-105'
+            : dragDir === 'backward'
+            ? 'translate-y-1.5 scale-105'
+            : canUse
+            ? 'active:scale-95'
+            : ''
+        }`}
+      >
+        {meta && Icon ? (
+          <>
+            <Icon
+              className={`${iconClass} drop-shadow-[0_2px_4px_rgba(0,0,0,0.85)] ${
+                hud.itemSpinning ? 'opacity-85 scale-90 transition-transform' : meta.color
+              }`}
+            />
+            {!compact && !hud.itemSpinning && (
+              <span className="mt-0.5 text-[8px] font-extrabold tracking-wider text-white hud-stroke-sm">
+                {meta.label}
+              </span>
+            )}
+            {hud.itemCharges > 1 && !hud.itemSpinning && (
+              <span className="absolute -right-1 -top-1 rounded-full border border-slate-950 bg-orange-400 px-1.5 py-0.5 font-mono-num text-[9px] font-black text-slate-950 shadow">
+                x{hud.itemCharges}
+              </span>
+            )}
+            {hud.rearGuardActive && !hud.itemSpinning && (
+              <span
+                className="absolute -left-1 -top-1 rounded-full border border-slate-950 bg-emerald-400 p-0.5 text-slate-950 shadow"
+                title="Protection arrière active"
+              >
+                <Shield className="h-2.5 w-2.5" />
+              </span>
+            )}
+          </>
+        ) : (
+          <span className="font-display text-xs font-extrabold italic tracking-wide text-white/75 hud-stroke-sm">
+            OBJET
+          </span>
+        )}
+        {showKeyHint && canUse && (
+          <span className="absolute -bottom-2 rounded-full bg-amber-400 px-1.5 font-mono-num text-[8px] font-black text-slate-950 shadow">
+            {localIdx === 0 ? 'E' : 'F'}
+          </span>
+        )}
+      </button>
+
+      {/* Live directional throw indicator during swipe DOWN */}
+      {isThrowable && canUse && (
+        <div
+          aria-hidden="true"
+          className={`pointer-events-none absolute -bottom-5 flex items-center gap-0.5 text-[9px] font-black tracking-wider hud-stroke-sm transition-all ${
+            dragDir === 'backward' ? 'scale-110 text-rose-300 opacity-100' : 'text-white/55 opacity-70'
+          }`}
+        >
+          <ChevronDown className="h-3.5 w-3.5" />
+          {dragDir === 'backward' && <span>ARRIÈRE</span>}
+        </div>
+      )}
+    </div>
+  );
+};
+
 export const GameHud: React.FC<GameHudProps> = React.memo(({
   mode,
   huds,
@@ -167,10 +346,23 @@ export const GameHud: React.FC<GameHudProps> = React.memo(({
   }, []);
 
   const setCtrl = useCallback(
-    (localIdx: number, ctrl: 'left' | 'right' | 'throttle' | 'brake' | 'drift' | 'item', active: boolean) => {
+    (
+      localIdx: number,
+      ctrl: 'left' | 'right' | 'throttle' | 'brake' | 'drift' | 'item',
+      active: boolean,
+      throwDir?: ItemThrowDirection
+    ) => {
       const key = `${localIdx}:${ctrl}`;
       setActiveBtns((prev) => (prev[key] === active ? prev : { ...prev, [key]: active }));
-      onTouch(localIdx, ctrl, active);
+      onTouch(localIdx, ctrl, active, throwDir);
+    },
+    [onTouch]
+  );
+
+  const handleItemTrigger = useCallback(
+    (localIdx: number, dir: ItemThrowDirection) => {
+      onTouch(localIdx, 'item', true, dir);
+      onTouch(localIdx, 'item', false);
     },
     [onTouch]
   );
@@ -232,89 +424,50 @@ export const GameHud: React.FC<GameHudProps> = React.memo(({
   const trackPath =
     minimapTrack.map((p, i) => `${i === 0 ? 'M' : 'L'}${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(' ') + ' Z';
 
-  const renderItemSlot = (hud: PlayerHudSnapshot, localIdx: number, compact = false) => {
-    const meta = hud.item ? ITEM_META[hud.item] : null;
-    const Icon = meta?.Icon;
-    const sz = compact ? 'h-10 w-10 sm:h-11 sm:w-11' : 'h-11 w-11 sm:h-14 sm:w-14';
-    return (
-      <button
-        type="button"
-        tabIndex={-1}
-        disabled={!hud.item || hud.itemSpinning}
-        onPointerDown={(e) => {
-          e.preventDefault();
-          e.currentTarget.blur();
-          onTouch(localIdx, 'item', true);
-        }}
-        onPointerUp={() => onTouch(localIdx, 'item', false)}
-        onPointerCancel={() => onTouch(localIdx, 'item', false)}
-        aria-label={meta ? `Utiliser ${meta.label}` : 'Aucun objet'}
-        className={`pointer-events-auto relative flex ${sz} flex-col items-center justify-center rounded-xl border transition-colors cursor-pointer ${
-          meta && !hud.itemSpinning
-            ? hud.rearGuardActive
-              ? 'border-emerald-400 bg-[#0b1018]/92 text-white'
-              : 'border-amber-400 bg-[#0b1018]/92 text-white'
-            : 'border-white/25 bg-[#0b1018]/80 text-slate-300'
-        }`}
-      >
-        {meta && Icon ? (
-          <>
-            <Icon className={`${compact ? 'h-5 w-5' : 'h-5 w-5 sm:h-6 sm:w-6'} ${hud.itemSpinning ? 'opacity-50' : meta.color}`} />
-            <span className="mt-0.5 text-[7px] font-bold tracking-wider sm:text-[8px]">{meta.label}</span>
-            {hud.itemCharges > 1 && (
-              <span className="absolute -right-1.5 -top-1.5 rounded-full bg-orange-500 px-1.5 py-0.5 font-mono-num text-[9px] font-bold text-slate-950">
-                x{hud.itemCharges}
-              </span>
-            )}
-            {hud.rearGuardActive && (
-              <span className="absolute -left-1.5 -top-1.5 rounded-full bg-emerald-400 p-0.5 text-slate-950" title="Protection arrière active">
-                <Shield className="h-2.5 w-2.5" />
-              </span>
-            )}
-            {!compact && !hud.itemSpinning && (
-              <span className="absolute -bottom-2 rounded bg-amber-400 px-1 font-mono-num text-[8px] font-bold text-slate-950">
-                {localIdx === 0 ? 'E' : 'F'}
-              </span>
-            )}
-          </>
-        ) : (
-          <span className="text-xs font-bold text-slate-300">?</span>
-        )}
-      </button>
-    );
-  };
+  const renderItemSlot = (hud: PlayerHudSnapshot, localIdx: number, compact = false, rotated = false) => (
+    <SwipeItemButton
+      hud={hud}
+      localIdx={localIdx}
+      compact={compact}
+      rotated={rotated}
+      showKeyHint={!compact && !isTouchDevice}
+      onTrigger={handleItemTrigger}
+    />
+  );
 
+  // Pure floating translucent track minimap — ZERO opaque dark box!
   const renderMinimapBox = (sizeClass: string) => (
-    <div className={`${sizeClass} rounded-xl border border-white/20 bg-[#0b1018]/86 p-1`}>
-      <svg viewBox="0 0 100 100" className="h-full w-full" aria-label="Mini-carte du circuit">
-        <path d={trackPath} fill="none" stroke="rgba(148,163,184,0.35)" strokeWidth="6" strokeLinejoin="round" />
-        <path d={trackPath} fill="none" stroke="rgba(248,250,252,0.78)" strokeWidth="2.6" strokeLinejoin="round" />
+    <div className={`${sizeClass} pointer-events-none select-none`}>
+      <svg viewBox="0 0 100 100" className="h-full w-full overflow-visible drop-shadow-[0_2px_4px_rgba(0,0,0,0.45)]" aria-label="Mini-carte du circuit">
+        {/* Crisp thin dark casing stroke for readability on bright desert/snow skies */}
+        <path d={trackPath} fill="none" stroke="rgba(8,12,20,0.72)" strokeWidth="8.2" strokeLinejoin="round" strokeLinecap="round" />
+        {/* Clean translucent white/racing track stroke */}
+        <path d={trackPath} fill="none" stroke="rgba(255,255,255,0.88)" strokeWidth="3.4" strokeLinejoin="round" strokeLinecap="round" />
         {/* Draw AI first, then remote/local humans on top so players are never hidden */}
         {[...minimapRacers]
           .sort((a, b) => Number(Boolean(a.isHuman || a.isLocal)) - Number(Boolean(b.isHuman || b.isLocal)) || Number(a.isPrimary) - Number(b.isPrimary))
           .map((r) => {
             const isHuman = Boolean(r.isHuman || r.isLocal);
             if (isHuman && !r.isPrimary) {
-              // Distinct diamond emblem + yellow ring for real friends (split or Bluetooth)
               return (
                 <g key={r.id}>
                   <polygon
-                    points={`${r.x},${r.y - 6.6} ${r.x + 6.6},${r.y} ${r.x},${r.y + 6.6} ${r.x - 6.6},${r.y}`}
+                    points={`${r.x},${r.y - 6.8} ${r.x + 6.8},${r.y} ${r.x},${r.y + 6.8} ${r.x - 6.8},${r.y}`}
                     fill={r.color}
                     stroke="#fde047"
-                    strokeWidth="2"
+                    strokeWidth="2.1"
                     strokeLinejoin="round"
                   />
                   {r.humanLabel && (
                     <text
                       x={r.x}
-                      y={r.y - 9}
+                      y={r.y - 9.5}
                       textAnchor="middle"
-                      fontSize="8.5"
-                      fontWeight="800"
+                      fontSize="8.8"
+                      fontWeight="900"
                       fill="#fde047"
-                      stroke="#0b1018"
-                      strokeWidth="2"
+                      stroke="#080c14"
+                      strokeWidth="2.4"
                       paintOrder="stroke"
                     >
                       {r.humanLabel}
@@ -326,8 +479,9 @@ export const GameHud: React.FC<GameHudProps> = React.memo(({
             if (r.isPrimary) {
               return (
                 <g key={r.id}>
-                  <circle cx={r.x} cy={r.y} r="8.2" fill="none" stroke="#fde047" strokeWidth="1.6" strokeOpacity="0.9" />
-                  <circle cx={r.x} cy={r.y} r="5.4" fill={r.color} stroke="#ffffff" strokeWidth="2" />
+                  <circle cx={r.x} cy={r.y} r="8.6" fill="none" stroke="#080c14" strokeWidth="3.4" />
+                  <circle cx={r.x} cy={r.y} r="8.6" fill="none" stroke="#fde047" strokeWidth="1.9" />
+                  <circle cx={r.x} cy={r.y} r="5.6" fill={r.color} stroke="#ffffff" strokeWidth="2" />
                 </g>
               );
             }
@@ -336,11 +490,10 @@ export const GameHud: React.FC<GameHudProps> = React.memo(({
                 key={r.id}
                 cx={r.x}
                 cy={r.y}
-                r={3.1}
+                r={3.5}
                 fill={r.color}
-                stroke="#0b1018"
-                strokeWidth="0.9"
-                opacity="0.82"
+                stroke="#080c14"
+                strokeWidth="1.2"
               />
             );
           })}
@@ -362,9 +515,6 @@ export const GameHud: React.FC<GameHudProps> = React.memo(({
     const joySize = compact ? 'h-[92px] w-[92px]' : 'h-[132px] w-[132px]';
     const knobSize = compact ? 'h-9 w-9' : 'h-12 w-12';
     const knobShiftPx = compact ? 25 : 38;
-    const itemMeta = hud?.item ? ITEM_META[hud.item] : null;
-    const ItemIcon = itemMeta?.Icon;
-    const canUseItem = Boolean(hud?.item && !hud.itemSpinning);
     const driftTier = hud?.driftTier ?? 0;
     const pushingUp = joy.y < -0.18;
     const pushingDown = joy.y > 0.22;
@@ -471,44 +621,16 @@ export const GameHud: React.FC<GameHudProps> = React.memo(({
       </button>
     ) : null;
 
-    const itemBtnEl = showItemButton && mode !== 'time-trial' ? (
-      <button
-        type="button"
-        tabIndex={-1}
-        disabled={!canUseItem}
-        onPointerDown={(e) => {
-          e.preventDefault();
-          e.currentTarget.blur();
-          onTouch(localIdx, 'item', true);
-        }}
-        onPointerUp={() => onTouch(localIdx, 'item', false)}
-        onPointerCancel={() => onTouch(localIdx, 'item', false)}
-        aria-label={itemMeta ? `Utiliser ${itemMeta.label}` : 'Aucun objet'}
-        className={`touch-game relative flex ${compact ? 'h-14 min-w-[74px] px-2' : 'h-[66px] min-w-[96px] px-3.5'} flex-col items-center justify-center gap-0.5 rounded-2xl border-2 font-bold transition-transform cursor-pointer ${
-          hud?.itemSpinning
-            ? 'animate-pulse border-amber-300/80 bg-amber-500/20 text-amber-200'
-            : canUseItem
-            ? hud?.rearGuardActive
-              ? 'border-emerald-300 bg-emerald-500/28 text-white active:scale-95'
-              : 'border-amber-300 bg-amber-500/28 text-amber-100 active:scale-95'
-            : 'border-white/20 bg-[#0b1018]/78 text-slate-400'
-        }`}
-      >
-        {itemMeta && ItemIcon ? (
-          <>
-            <ItemIcon className={`${compact ? 'h-5 w-5' : 'h-7 w-7'} ${itemMeta.color}`} />
-            <span className="text-[9px] font-extrabold tracking-wide">{itemMeta.label}</span>
-            {(hud?.itemCharges ?? 0) > 1 && (
-              <span className="absolute -right-1.5 -top-1.5 rounded-full bg-orange-400 px-1.5 py-0.5 font-mono-num text-[9px] font-bold text-slate-950">
-                x{hud?.itemCharges}
-              </span>
-            )}
-          </>
-        ) : (
-          <span className="text-[10px] font-bold">{hud?.itemSpinning ? '…' : 'OBJET'}</span>
-        )}
-      </button>
-    ) : null;
+    const itemBtnEl =
+      showItemButton && hud && mode !== 'time-trial' ? (
+        <SwipeItemButton
+          hud={hud}
+          localIdx={localIdx}
+          compact={compact}
+          rotated={rotated}
+          onTrigger={handleItemTrigger}
+        />
+      ) : null;
 
     if (splitLayout) {
       // Split-screen: keep center 100% open over the kart — joystick left thumb, item (+ optional brake) right thumb!
@@ -563,10 +685,10 @@ export const GameHud: React.FC<GameHudProps> = React.memo(({
         }}
         aria-label={`Auto-gaz ${autoThrottle ? 'actif' : 'désactivé'}`}
         title={`Auto-gaz : ${autoThrottle ? 'ON' : 'OFF'}`}
-        className={`flex h-8 w-8 items-center justify-center rounded-lg border bg-[#0b1018]/85 cursor-pointer sm:h-10 sm:w-10 ${
+        className={`flex h-8 w-8 items-center justify-center rounded-full border bg-slate-950/32 cursor-pointer sm:h-9 sm:w-9 ${
           autoThrottle
-            ? 'border-emerald-400/50 text-emerald-300'
-            : 'border-white/15 text-slate-400'
+            ? 'border-emerald-400/75 text-emerald-300'
+            : 'border-white/25 text-white/75'
         }`}
       >
         <Gauge className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
@@ -580,7 +702,7 @@ export const GameHud: React.FC<GameHudProps> = React.memo(({
         }}
         aria-label={`Changer caméra (${cameraMode})`}
         title={`Caméra : ${cameraMode}`}
-        className="flex h-8 w-8 items-center justify-center rounded-lg border border-white/15 bg-[#0b1018]/85 text-slate-200 hover:border-amber-400 hover:text-amber-300 cursor-pointer sm:h-10 sm:w-10"
+        className="flex h-8 w-8 items-center justify-center rounded-full border border-white/25 bg-slate-950/32 text-white/85 hover:border-amber-400 hover:text-amber-300 cursor-pointer sm:h-9 sm:w-9"
       >
         <Camera className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
       </button>
@@ -592,7 +714,7 @@ export const GameHud: React.FC<GameHudProps> = React.memo(({
           onToggleAudio();
         }}
         aria-label={audioEnabled ? 'Couper le son' : 'Activer le son'}
-        className="flex h-8 w-8 items-center justify-center rounded-lg border border-white/15 bg-[#0b1018]/85 text-slate-200 hover:border-amber-400 hover:text-amber-300 cursor-pointer sm:h-10 sm:w-10"
+        className="flex h-8 w-8 items-center justify-center rounded-full border border-white/25 bg-slate-950/32 text-white/85 hover:border-amber-400 hover:text-amber-300 cursor-pointer sm:h-9 sm:w-9"
       >
         {audioEnabled ? <Volume2 className="h-3.5 w-3.5 sm:h-4 sm:w-4" /> : <VolumeX className="h-3.5 w-3.5 sm:h-4 sm:w-4" />}
       </button>
@@ -604,7 +726,7 @@ export const GameHud: React.FC<GameHudProps> = React.memo(({
           onRestart();
         }}
         aria-label="Recommencer la course"
-        className="flex h-8 w-8 items-center justify-center rounded-lg border border-white/15 bg-[#0b1018]/85 text-slate-200 hover:border-amber-400 hover:text-amber-300 cursor-pointer sm:h-10 sm:w-10"
+        className="flex h-8 w-8 items-center justify-center rounded-full border border-white/25 bg-slate-950/32 text-white/85 hover:border-amber-400 hover:text-amber-300 cursor-pointer sm:h-9 sm:w-9"
       >
         <RotateCcw className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
       </button>
@@ -616,7 +738,7 @@ export const GameHud: React.FC<GameHudProps> = React.memo(({
           onPause();
         }}
         aria-label="Pause"
-        className="flex h-8 w-8 items-center justify-center rounded-lg border border-white/15 bg-[#0b1018]/85 text-slate-200 hover:border-amber-400 hover:text-amber-300 cursor-pointer sm:h-10 sm:w-10"
+        className="flex h-8 w-8 items-center justify-center rounded-full border border-white/25 bg-slate-950/32 text-white/85 hover:border-amber-400 hover:text-amber-300 cursor-pointer sm:h-9 sm:w-9"
       >
         <Pause className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
       </button>
@@ -646,20 +768,19 @@ export const GameHud: React.FC<GameHudProps> = React.memo(({
 
       return (
         <div className={`relative flex h-full w-full flex-col justify-between p-2.5 sm:p-3 ${rotateTop ? 'rotate-180' : ''}`}>
-          {/* Top bar */}
+          {/* Top bar — pure floating outlined counters, NO opaque box! */}
           <div className="flex items-start justify-between gap-2">
-            <div
-              className="flex items-center gap-2 rounded-xl border bg-[#0b1018]/86 px-2.5 py-1.5"
-              style={{ borderColor: `${hud.paintHex}77` }}
-            >
+            <div className="flex items-center gap-2.5">
               <div>
                 <div
-                  className="font-display text-xl font-bold leading-none tabular-nums"
+                  className="font-display text-3xl font-extrabold italic leading-none tabular-nums hud-stroke"
                   style={{ color: hud.paintHex }}
                 >
-                  {hud.rank}<span className="text-[11px] text-slate-300">/{hud.totalRacers}</span>
+                  {hud.rank}
+                  <sup className="ml-0.5 text-xs font-bold not-italic text-white hud-stroke-sm">{rankSuffix(hud.rank)}</sup>
+                  <span className="ml-0.5 text-xs font-bold text-slate-100 hud-stroke-sm">/{hud.totalRacers}</span>
                 </div>
-                <div className="mt-0.5 font-mono-num text-[10px] text-slate-300">
+                <div className="mt-0.5 font-mono-num text-[10px] font-bold text-amber-200 hud-stroke-sm">
                   {hud.name} ·{' '}
                   {hud.battleVariant === 'balloon'
                     ? `${hud.battleBalloons ?? 0} bal. · ${hud.battleTimeLeft ?? 0}s`
@@ -674,21 +795,21 @@ export const GameHud: React.FC<GameHudProps> = React.memo(({
                     : `T${hud.lap}/${hud.totalLaps}`}
                 </div>
               </div>
-              {renderItemSlot(hud, localIdx, true)}
+              {!isTouchDevice && renderItemSlot(hud, localIdx, true, rotateTop)}
             </div>
 
-            <div className="flex flex-col items-end gap-1">
+            <div className="flex flex-col items-end gap-0.5">
               {renderStatusBadges(hud)}
               <div className="flex items-baseline gap-1.5">
-                <span className="inline-flex items-center gap-0.5 font-mono-num text-[10px] font-bold text-amber-300 hud-stroke">
-                  <Coins className="h-3 w-3" /> {hud.coins}
+                <span className="inline-flex items-center gap-0.5 font-mono-num text-[11px] font-extrabold text-amber-300 hud-stroke-sm">
+                  <Coins className="h-3 w-3 drop-shadow" /> {hud.coins}
                 </span>
-                <span className="font-display text-2xl font-bold italic leading-none text-white hud-stroke tabular-nums">
+                <span className="font-display text-2xl font-extrabold italic leading-none text-white hud-stroke tabular-nums">
                   {hud.speedKmh}
                 </span>
-                <span className="text-[10px] font-bold text-slate-300 hud-stroke">KM/H</span>
+                <span className="text-[10px] font-bold text-slate-100 hud-stroke-sm">KM/H</span>
               </div>
-              <div className="h-1.5 w-20 overflow-hidden rounded-full border border-white/20 bg-[#0b1018]/85">
+              <div className="h-1.5 w-20 overflow-hidden rounded-full border border-black/60 bg-black/35">
                 <div
                   className={`h-full w-full origin-left ${driftBarColor}`}
                   style={{ transform: `scaleX(${(hud.boosting ? 1 : hud.driftPct).toFixed(3)})` }}
@@ -874,19 +995,19 @@ export const GameHud: React.FC<GameHudProps> = React.memo(({
         </div>
       )}
 
-      {/* Top Row */}
+      {/* Top Row — pure floating bold italic outlined HUD, NO opaque boxes! */}
       <div className="relative z-20 flex items-start justify-between gap-2 px-3 pb-1 sm:gap-3 sm:p-5 pt-safe">
         <div className="flex items-start gap-2.5 sm:gap-4">
-          <div className="flex items-baseline gap-1.5 rounded-xl border border-white/15 bg-[#0b1018]/65 px-2.5 py-1 sm:border-0 sm:bg-transparent sm:p-0">
-            <span className={`font-display text-4xl font-bold italic leading-none hud-stroke tabular-nums sm:text-6xl ${rankColorClass(p1.rank)}`}>
+          <div className="flex items-baseline gap-1.5">
+            <span className={`font-display text-5xl font-extrabold italic leading-none hud-stroke tabular-nums sm:text-6xl ${rankColorClass(p1.rank)}`}>
               {p1.rank}
-              <sup className="ml-0.5 text-lg font-bold not-italic sm:text-2xl">{rankSuffix(p1.rank)}</sup>
+              <sup className="ml-0.5 text-lg font-extrabold not-italic sm:text-2xl">{rankSuffix(p1.rank)}</sup>
             </span>
             <div className="text-left">
-              <div className="text-[11px] font-bold tracking-wider text-slate-200 hud-stroke">
+              <div className="text-xs font-extrabold tracking-wider text-white hud-stroke-sm">
                 /{p1.totalRacers}
               </div>
-              <div className="font-mono-num text-[10px] font-bold text-amber-200 hud-stroke whitespace-nowrap sm:text-xs">
+              <div className="font-mono-num text-[11px] font-extrabold text-amber-300 hud-stroke-sm whitespace-nowrap sm:text-xs">
                 {p1.battleVariant ? (
                   p1.battleVariant === 'balloon' ? (
                     <span className="inline-flex items-center gap-1">
@@ -1014,16 +1135,16 @@ export const GameHud: React.FC<GameHudProps> = React.memo(({
 
               <div className="flex items-baseline gap-1.5">
                 <span
-                  className={`font-display font-bold italic leading-none hud-stroke tabular-nums ${
+                  className={`font-display font-extrabold italic leading-none hud-stroke tabular-nums ${
                     isShortLandscape ? 'text-3xl' : 'text-4xl'
                   } ${p1.boosting ? 'text-amber-300' : 'text-white'}`}
                 >
                   {p1.speedKmh}
                 </span>
-                <span className="text-[11px] font-bold text-slate-300 hud-stroke">KM/H</span>
+                <span className="text-[11px] font-extrabold text-white hud-stroke-sm">KM/H</span>
               </div>
 
-              <div className="h-1.5 w-24 overflow-hidden rounded-full border border-white/20 bg-[#0b1018]/85 sm:h-2 sm:w-28">
+              <div className="h-1.5 w-24 overflow-hidden rounded-full border border-black/60 bg-black/35 sm:h-2 sm:w-28">
                 <div
                   className={`h-full w-full origin-left ${driftBarColor}`}
                   style={{ transform: `scaleX(${(p1.boosting ? 1 : p1.driftPct).toFixed(3)})` }}
@@ -1068,23 +1189,23 @@ export const GameHud: React.FC<GameHudProps> = React.memo(({
               </span>
             </div>
 
-            <div className="flex items-baseline gap-1.5">
-              <span
-                className={`font-display text-5xl font-bold italic leading-none hud-stroke tabular-nums ${
-                  p1.boosting ? 'text-amber-300' : 'text-white'
-                }`}
-              >
-                {p1.speedKmh}
-              </span>
-              <span className="text-xs font-bold text-slate-300 hud-stroke">KM/H</span>
-            </div>
+              <div className="flex items-baseline gap-1.5">
+                <span
+                  className={`font-display text-5xl font-extrabold italic leading-none hud-stroke tabular-nums ${
+                    p1.boosting ? 'text-amber-300' : 'text-white'
+                  }`}
+                >
+                  {p1.speedKmh}
+                </span>
+                <span className="text-xs font-extrabold text-white hud-stroke-sm">KM/H</span>
+              </div>
 
-            <div className="h-2 w-32 overflow-hidden rounded-full border border-white/20 bg-[#0b1018]/85">
-              <div
-                className={`h-full w-full origin-left ${driftBarColor}`}
-                style={{ transform: `scaleX(${(p1.boosting ? 1 : p1.driftPct).toFixed(3)})` }}
-              />
-            </div>
+              <div className="h-2 w-32 overflow-hidden rounded-full border border-black/60 bg-black/35">
+                <div
+                  className={`h-full w-full origin-left ${driftBarColor}`}
+                  style={{ transform: `scaleX(${(p1.boosting ? 1 : p1.driftPct).toFixed(3)})` }}
+                />
+              </div>
           </div>
         </div>
       )}

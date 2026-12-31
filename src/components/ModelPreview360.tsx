@@ -1,10 +1,9 @@
 import React, { useEffect, useRef } from 'react';
 import * as THREE from 'three';
-import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { Rotate3d } from 'lucide-react';
 import { getCharacterById, getCharacterPaint } from '../game/catalog';
 import { buildCharacterPreviewRig, buildCompositeKartRig } from '../game/kartBuilder';
-import { createCheckeredTurntableTexture } from '../game/textures';
+import { createArcadeEnvironmentScene, createCheckeredTurntableTexture } from '../game/textures';
 
 interface ModelPreview360Props {
   mode: 'character' | 'vehicle';
@@ -84,10 +83,20 @@ export const ModelPreview360: React.FC<ModelPreview360Props> = ({
     const scene = new THREE.Scene();
     sceneRef.current = scene;
 
-    // Procedural studio PMREM reflections so helmets, clearcoat paint & alloy rims sparkle!
+    // Bright sunny arcade sky PMREM reflections so helmets, clearcoat paint & alloy rims sparkle!
     const pmrem = new THREE.PMREMGenerator(renderer);
-    const envTex = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+    const envScene = createArcadeEnvironmentScene();
+    const envTex = pmrem.fromScene(envScene, 0.03).texture;
     scene.environment = envTex;
+    envScene.traverse((o) => {
+      if ((o as THREE.Mesh).isMesh) {
+        const m = o as THREE.Mesh;
+        m.geometry?.dispose();
+        const mat = m.material as THREE.MeshBasicMaterial;
+        mat.map?.dispose();
+        mat.dispose();
+      }
+    });
     pmrem.dispose();
 
     const camera = new THREE.PerspectiveCamera(34, width / height, 0.1, 40);

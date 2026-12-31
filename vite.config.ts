@@ -86,6 +86,22 @@ export default defineConfig(() => {
           enabled: false,
         },
       }),
+      {
+        name: 'guard-vite-client-ws-send',
+        apply: 'serve',
+        transform(code: string, id: string) {
+          if (id.includes('vite/dist/client/client.mjs') || id.includes('/@vite/client')) {
+            const target = 'ws.send(JSON.stringify(data));';
+            if (code.includes(target)) {
+              return {
+                code: code.replace(target, 'if (ws && ws.readyState === 1) ws.send(JSON.stringify(data));'),
+                map: null,
+              };
+            }
+          }
+          return null;
+        },
+      },
       // Copies src/assets into dist/ so root-relative URLs like
       // "/src/assets/images/..." (e.g. generate_image output) still resolve
       // in production builds. Do not remove.

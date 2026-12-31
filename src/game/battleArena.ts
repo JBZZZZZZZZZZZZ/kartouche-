@@ -1,11 +1,12 @@
 import * as THREE from 'three';
 import { BATTLE_ARENA_RADIUS } from './physics';
-import { addCumulusClouds, addSunFlareSprite, type SceneAssets } from './sceneBuilder';
+import { addCumulusClouds, addSunFlareSprite, buildHorizonTerrainRing, type SceneAssets } from './sceneBuilder';
 import {
   createAsphaltTextures,
-  createBoostPadTexture,
+  createBoostPadTextures,
   createGlowSpriteTexture,
-  createGroundNoiseTexture,
+  createGroundTextures,
+  createKerbTextures,
   createMysteryBoxTexture,
   createSkyGradientMaterial,
 } from './textures';
@@ -76,15 +77,25 @@ export function buildBattleArenaScene(
   rim.position.set(-90, 58, 100);
   scene.add(rim);
 
-  // Lush emerald grassy valley floor
-  const outerTex = createGroundNoiseTexture(renderer, '#198f43', '#2cc45d');
+  // Lush emerald grassy valley floor with directional turf PBR maps + seamless horizon ring
+  const outerSet = createGroundTextures(renderer, '#198f43', '#2cc45d', 'stadium', 30);
   const outerGround = new THREE.Mesh(
-    new THREE.PlaneGeometry(1400, 1400),
-    new THREE.MeshStandardMaterial({ color: 0xffffff, map: outerTex, roughness: 0.9 })
+    new THREE.CircleGeometry(780, 64),
+    new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      map: outerSet.map,
+      bumpMap: outerSet.bumpMap,
+      bumpScale: 0.34,
+      roughnessMap: outerSet.roughnessMap,
+      roughness: 1.0,
+      metalness: 0.02,
+    })
   );
   outerGround.rotation.x = -Math.PI / 2;
   outerGround.position.y = -0.45;
   scene.add(outerGround);
+
+  buildHorizonTerrainRing(scene, renderer, 'stadium', '#198f43', '#2cc45d', skyHorizon, -0.45, 360, 560);
 
   // Stylized rounded emerald hills + glossy rounded trees ringing the horizon
   const hillGeo = new THREE.SphereGeometry(48, 16, 12);
@@ -127,9 +138,9 @@ export function buildBattleArenaScene(
   bushes.computeBoundingSphere();
   scene.add(bushes);
 
-  // Main rich textured circular arena court (subtle satin sheen, zero blinding sun puddle)
+  // Main rich textured circular arena court with subtle sky-reflecting sheen patches
   const R = BATTLE_ARENA_RADIUS;
-  const asphalt = createAsphaltTextures(renderer, '#2c3545', false, false);
+  const asphalt = createAsphaltTextures(renderer, '#2c3545', false, false, 0.48);
   asphalt.map.repeat.set(6, 6);
   asphalt.bumpMap.repeat.set(6, 6);
   asphalt.roughnessMap.repeat.set(6, 6);
@@ -139,13 +150,13 @@ export function buildBattleArenaScene(
       color: 0xffffff,
       map: asphalt.map,
       bumpMap: asphalt.bumpMap,
-      bumpScale: 0.035,
+      bumpScale: 0.04,
       roughnessMap: asphalt.roughnessMap,
-      roughness: 0.78,
-      metalness: 0.06,
-      clearcoat: 0.14,
-      clearcoatRoughness: 0.44,
-      envMapIntensity: 0.35,
+      roughness: 1.0,
+      metalness: 0.1,
+      clearcoat: 0.28,
+      clearcoatRoughness: 0.2,
+      envMapIntensity: 0.85,
     })
   );
   arenaFloor.rotation.x = -Math.PI / 2;
@@ -168,11 +179,31 @@ export function buildBattleArenaScene(
     scene.add(ring);
   });
 
-  // Glossy Red & White striped arena perimeter wall
+  // Textured Red & White painted concrete arena perimeter wall
   const segCount = 36;
   const wallGeo = new THREE.BoxGeometry((Math.PI * 2 * (R + 1.0)) / segCount + 0.35, 2.25, 1.45);
-  const wallRedMat = new THREE.MeshPhysicalMaterial({ color: '#dc2626', roughness: 0.34, clearcoat: 0.4, envMapIntensity: 0.55 });
-  const wallWhiteMat = new THREE.MeshPhysicalMaterial({ color: '#f8fafc', roughness: 0.34, clearcoat: 0.4, envMapIntensity: 0.55 });
+  const wallRedSet = createKerbTextures(renderer, '#dc2626', '#8a7a64');
+  const wallWhiteSet = createKerbTextures(renderer, '#f1f5f9', '#8a7a64');
+  const wallRedMat = new THREE.MeshPhysicalMaterial({
+    color: 0xffffff,
+    map: wallRedSet.map,
+    bumpMap: wallRedSet.bumpMap,
+    bumpScale: 0.07,
+    roughnessMap: wallRedSet.roughnessMap,
+    roughness: 1.0,
+    clearcoat: 0.16,
+    envMapIntensity: 0.45,
+  });
+  const wallWhiteMat = new THREE.MeshPhysicalMaterial({
+    color: 0xffffff,
+    map: wallWhiteSet.map,
+    bumpMap: wallWhiteSet.bumpMap,
+    bumpScale: 0.07,
+    roughnessMap: wallWhiteSet.roughnessMap,
+    roughness: 1.0,
+    clearcoat: 0.16,
+    envMapIntensity: 0.45,
+  });
   const redWall = new THREE.InstancedMesh(wallGeo, wallRedMat, segCount / 2);
   const whiteWall = new THREE.InstancedMesh(wallGeo, wallWhiteMat, segCount / 2);
   let ir = 0;
@@ -213,9 +244,24 @@ export function buildBattleArenaScene(
     pillars.push({ x: px, z: pz, radius: 4.1 });
   });
 
-  // 4 glowing neon boost pads
-  const boostPadTex = createBoostPadTexture(renderer);
-  const boostPadMat = new THREE.MeshBasicMaterial({ map: boostPadTex, polygonOffset: true, polygonOffsetFactor: -2 });
+  // 4 glowing animated PBR chevron boost pads
+  const boostPadSet = createBoostPadTextures(renderer);
+  const boostPadTex = boostPadSet.map;
+  const boostPadMat = new THREE.MeshPhysicalMaterial({
+    color: 0xffffff,
+    map: boostPadSet.map,
+    emissive: '#ffffff',
+    emissiveMap: boostPadSet.emissiveMap,
+    emissiveIntensity: 0.92,
+    bumpMap: boostPadSet.bumpMap,
+    bumpScale: 0.06,
+    roughnessMap: boostPadSet.roughnessMap,
+    roughness: 1.0,
+    metalness: 0.35,
+    clearcoat: 0.72,
+    polygonOffset: true,
+    polygonOffsetFactor: -2,
+  });
   const padGeo = new THREE.PlaneGeometry(4.6, 6.8);
   const boostPads: { x: number; z: number }[] = [];
   [0, Math.PI / 2, Math.PI, (3 * Math.PI) / 2].forEach((a) => {
@@ -332,6 +378,12 @@ export function buildBattleArenaScene(
 
   return {
     boostPadTex,
+    boostPadTextures: [
+      boostPadSet.map,
+      ...(boostPadSet.emissiveMap ? [boostPadSet.emissiveMap] : []),
+      boostPadSet.bumpMap,
+      boostPadSet.roughnessMap,
+    ],
     itemBoxes,
     coinMeshes,
     obstacleMeshes: [],

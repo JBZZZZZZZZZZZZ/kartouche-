@@ -134,6 +134,7 @@ export interface CircuitDef {
   obstacles: CircuitObstacleDef[];
   iceZones?: [number, number][];
   mudZones?: [number, number][]; // Malus: slow mud/sand patches on road edge
+  tunnelZones?: [number, number][]; // Illuminated arched rock/mountain tunnels
   goldTimeSec: number;
   silverTimeSec: number;
   bronzeTimeSec: number;
@@ -241,6 +242,9 @@ export interface KartPhysicsState {
   laneOffset: number;
   aiLaneTimer: number;
   aiItemDelay: number;
+  aiStuckTimer: number;
+  aiRecoverTimer: number;
+  aiRecoverSide: number;
   trickDoneInAir: boolean;
   lastPadHitTime: number;
   lastSafeX: number;
@@ -255,6 +259,8 @@ export interface KartPhysicsState {
   hitsTakenCount: number;
 }
 
+export type ItemThrowDirection = 'forward' | 'backward' | 'auto';
+
 export interface ControlInput {
   throttle: boolean;
   throttleAnalog?: number; // 0..1 from 360° central touch joystick
@@ -265,6 +271,7 @@ export interface ControlInput {
   drift: boolean;
   useItem: boolean;
   itemJustPressed: boolean;
+  itemThrowDir?: ItemThrowDirection;
   driftJustPressed: boolean;
   recoverJustPressed?: boolean;
 }

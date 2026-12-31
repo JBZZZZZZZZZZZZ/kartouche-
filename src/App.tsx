@@ -635,8 +635,13 @@ export default function App() {
   }, []);
 
   const handleTouch = useCallback(
-    (localIdx: number, ctrl: 'left' | 'right' | 'throttle' | 'brake' | 'drift' | 'item', active: boolean) => {
-      engineRef.current?.setTouchControl(localIdx, ctrl, active);
+    (
+      localIdx: number,
+      ctrl: 'left' | 'right' | 'throttle' | 'brake' | 'drift' | 'item',
+      active: boolean,
+      throwDir?: 'forward' | 'backward' | 'auto'
+    ) => {
+      engineRef.current?.setTouchControl(localIdx, ctrl, active, throwDir);
     },
     []
   );

@@ -152,6 +152,74 @@ jobs:
               )
           PY
 
+          # 5. Generate real Kartouche launcher icons (legacy, round & adaptive foreground) from public/pwa-512x512.png
+          python3 -m pip install --quiet pillow || true
+          python3 - <<'PY'
+          from pathlib import Path
+          import shutil
+          from PIL import Image, ImageDraw
+
+          src = Path("public/pwa-512x512.png")
+          src_mask = Path("public/pwa-maskable-512x512.png")
+          res_dir = Path("android/app/src/main/res")
+          assert src.exists(), "Missing public/pwa-512x512.png"
+
+          img = Image.open(src).convert("RGBA")
+          fg_src = Image.open(src_mask if src_mask.exists() else src).convert("RGBA")
+
+          densities = {
+              "mipmap-mdpi": (48, 108),
+              "mipmap-hdpi": (72, 162),
+              "mipmap-xhdpi": (96, 216),
+              "mipmap-xxhdpi": (144, 324),
+              "mipmap-xxxhdpi": (192, 432),
+          }
+          for folder, (legacy_px, fg_px) in densities.items():
+              out = res_dir / folder
+              out.mkdir(parents=True, exist_ok=True)
+              # Legacy square launcher icon
+              img.resize((legacy_px, legacy_px), Image.Resampling.LANCZOS).save(out / "ic_launcher.png")
+              # Round launcher icon
+              sq = img.resize((legacy_px, legacy_px), Image.Resampling.LANCZOS)
+              mask = Image.new("L", (legacy_px, legacy_px), 0)
+              ImageDraw.Draw(mask).ellipse((0, 0, legacy_px - 1, legacy_px - 1), fill=255)
+              rnd = Image.new("RGBA", (legacy_px, legacy_px), (0, 0, 0, 0))
+              rnd.paste(sq, (0, 0), mask)
+              rnd.save(out / "ic_launcher_round.png")
+              # Adaptive foreground (with safe inner padding ~70%)
+              canvas = Image.new("RGBA", (fg_px, fg_px), (0, 0, 0, 0))
+              inner = int(fg_px * 0.72)
+              off = (fg_px - inner) // 2
+              canvas.paste(fg_src.resize((inner, inner), Image.Resampling.LANCZOS), (off, off))
+              canvas.save(out / "ic_launcher_foreground.png")
+
+          # Adaptive icon background color matching Kartouche dark theme (#0B1018)
+          bg_path = res_dir / "values" / "ic_launcher_background.xml"
+          bg_path.write_text(
+              '<?xml version="1.0" encoding="utf-8"?>\n'
+              '<resources>\n'
+              '    <color name="ic_launcher_background">#0B1018</color>\n'
+              '</resources>\n',
+              encoding="utf-8",
+          )
+
+          # Ensure immersive fullscreen theme defaults in styles.xml
+          styles_path = res_dir / "values" / "styles.xml"
+          if styles_path.exists():
+              st = styles_path.read_text(encoding="utf-8")
+              if "windowFullscreen" not in st and "</style>" in st:
+                  st = st.replace(
+                      "</style>",
+                      '    <item name="android:windowFullscreen">true</item>\n'
+                      '    <item name="android:navigationBarColor">@android:color/transparent</item>\n'
+                      '    <item name="android:statusBarColor">@android:color/transparent</item>\n'
+                      '</style>',
+                      1,
+                  )
+                  styles_path.write_text(st, encoding="utf-8")
+          print("Generated Kartouche Android launcher icons & immersive theme.")
+          PY
+
           npx cap sync android
 
       - name: Prepare signing keystore (if GitHub Secrets configured)
