@@ -5,8 +5,10 @@ import {
   ChevronRight,
   Coins,
   Compass,
+  Download,
   Flag,
   Gauge,
+  RefreshCw,
   Smartphone,
   Swords,
   Timer,
@@ -17,6 +19,7 @@ import {
   VolumeX,
   Wrench,
 } from 'lucide-react';
+import type { ApkUpdateInfo, ApkUpdateState } from '../game/apkUpdate';
 import { BATTLE_VARIANTS, CIRCUITS, CUPS, ENGINE_CLASSES } from '../game/catalog';
 import type { BattleVariant, BiomeId, CareerSave, CupId, EngineClass, GameMode, MedalTier } from '../game/types';
 import { PWAInstallButton } from './PWAInstallButton';
@@ -41,6 +44,10 @@ interface TitleOverlayProps {
   onToggleSmartSteering: () => void;
   onRenamePlayer: (name: string) => void;
   syncBadge?: string | null;
+  apkUpdate?: ApkUpdateInfo | null;
+  apkStatus?: ApkUpdateState | null;
+  onCheckApkUpdate?: () => void;
+  onInstallApkUpdate?: () => void;
 }
 
 type MenuView = 'home' | 'solo' | 'multi';
@@ -105,6 +112,10 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
   onToggleSmartSteering,
   onRenamePlayer,
   syncBadge,
+  apkUpdate,
+  apkStatus,
+  onCheckApkUpdate,
+  onInstallApkUpdate,
 }) => {
   const [menuView, setMenuView] = useState<MenuView>('home');
   const activeCup = CUPS.find((c) => c.id === career.selectedCupId) ?? CUPS[0];
@@ -138,15 +149,15 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
 
       {/* Minimal Top Utility Bar */}
       <div className="relative z-10 flex items-center justify-between gap-2">
-        <div className="pointer-events-auto flex items-center gap-3 text-xs font-medium text-white tabular-nums">
+        <div className="pointer-events-auto flex shrink-0 items-center gap-2.5 sm:gap-3 text-xs font-medium text-white tabular-nums whitespace-nowrap">
           <span className="inline-flex items-center gap-1.5 hud-stroke">
-            <Coins className="h-4 w-4 text-amber-400" />
+            <Coins className="h-4 w-4 shrink-0 text-amber-400" />
             <span className="font-mono-num text-sm font-bold text-amber-300">{career.totalCoins}</span>
           </span>
           <span aria-hidden="true" className="text-white/40">·</span>
           <span className="inline-flex items-center gap-1.5 hud-stroke text-slate-100">
-            <Award className="h-4 w-4 text-cyan-300" />
-            <span>{trophyCount} coupes</span>
+            <Award className="h-4 w-4 shrink-0 text-cyan-300" />
+            <span className="font-mono-num sm:font-sans">{trophyCount}<span className="hidden sm:inline"> coupes</span></span>
           </span>
           {syncBadge && (
             <button
@@ -176,6 +187,46 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
             <Award className="h-3.5 w-3.5" />
             <span className="hidden sm:inline">Palmarès</span>
           </button>
+          {onCheckApkUpdate && (
+            <button
+              type="button"
+              onClick={apkUpdate && onInstallApkUpdate ? onInstallApkUpdate : onCheckApkUpdate}
+              disabled={apkStatus?.status === 'checking' || apkStatus?.status === 'downloading'}
+              aria-label={
+                apkUpdate
+                  ? `Installer la mise à jour v${apkUpdate.versionName}`
+                  : 'Vérifier les mises à jour'
+              }
+              title={
+                apkUpdate
+                  ? `Installer la mise à jour v${apkUpdate.versionName}`
+                  : 'Vérifier les mises à jour APK (Wi-Fi)'
+              }
+              className={`inline-flex h-10 min-w-[40px] items-center justify-center gap-1.5 rounded-lg border px-2.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-75 disabled:cursor-wait ${
+                apkUpdate
+                  ? 'border-emerald-300 bg-emerald-500 text-slate-950 hover:bg-emerald-400'
+                  : apkStatus?.status === 'checking' || apkStatus?.status === 'downloading'
+                  ? 'border-amber-400/70 bg-[#0b1018]/88 text-amber-300'
+                  : 'border-white/20 bg-[#0b1018]/82 text-white hover:border-emerald-400 hover:text-emerald-300'
+              }`}
+            >
+              {apkUpdate ? (
+                <>
+                  <Download className="h-3.5 w-3.5 shrink-0" />
+                  <span>v{apkUpdate.versionName}</span>
+                </>
+              ) : (
+                <>
+                  <RefreshCw
+                    className={`h-3.5 w-3.5 shrink-0 ${
+                      apkStatus?.status === 'checking' || apkStatus?.status === 'downloading' ? 'animate-spin' : ''
+                    }`}
+                  />
+                  <span className="hidden sm:inline">MAJ</span>
+                </>
+              )}
+            </button>
+          )}
           <button
             type="button"
             onClick={onToggleAudio}
@@ -189,6 +240,28 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
           </div>
         </div>
       </div>
+
+      {/* Compact APK update feedback toast under the utility bar */}
+      {apkStatus?.message && apkStatus.status !== 'idle' && (
+        <div className="pointer-events-none relative z-10 mt-2 flex justify-end">
+          <div
+            role="status"
+            className={`max-w-[300px] rounded-lg border px-2.5 py-1.5 text-[11px] font-semibold shadow-lg backdrop-blur-sm ${
+              apkStatus.status === 'ready'
+                ? 'border-emerald-400/70 bg-emerald-950/90 text-emerald-200'
+                : apkStatus.status === 'checking' || apkStatus.status === 'downloading'
+                ? 'border-amber-400/60 bg-[#0b1018]/92 text-amber-200'
+                : apkStatus.status === 'signature-mismatch' || apkStatus.status === 'no-wifi'
+                ? 'border-amber-400/60 bg-[#1a1308]/92 text-amber-200'
+                : apkStatus.status === 'error'
+                ? 'border-rose-400/60 bg-[#1c0c10]/92 text-rose-200'
+                : 'border-white/20 bg-[#0b1018]/90 text-slate-200'
+            }`}
+          >
+            {apkStatus.message}
+          </div>
+        </div>
+      )}
 
       {/* VIEW 1: CLEAN HERO HOME SCREEN (Live 3D world + Emblem + 2 Bold Mode Buttons!) */}
       {menuView === 'home' && (

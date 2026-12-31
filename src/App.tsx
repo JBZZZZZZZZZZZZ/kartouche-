@@ -4,7 +4,17 @@
  */
 
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { listenForApkUpdate, triggerApkInstall, type ApkUpdateInfo } from './game/apkUpdate';
+import {
+  checkApkUpdateNow,
+  getInstalledApkVersion,
+  hasPendingApkUpdate,
+  isNativeApkEnvironment,
+  listenForApkUpdate,
+  listenForApkUpdateStatus,
+  triggerApkInstall,
+  type ApkUpdateInfo,
+  type ApkUpdateState,
+} from './game/apkUpdate';
 import { ENGINE_CLASSES, getCircuitById, getCupById } from './game/catalog';
 import { KartEngine } from './game/KartEngine';
 import { LocalSyncClient, type LocalSyncSnapshot } from './game/localSync';
@@ -55,15 +65,102 @@ export default function App() {
   const [showPreRaceSelect, setShowPreRaceSelect] = useState(false);
   const [contextLost, setContextLost] = useState(false);
   const [apkUpdate, setApkUpdate] = useState<ApkUpdateInfo | null>(null);
+  const [apkStatus, setApkStatus] = useState<ApkUpdateState | null>(null);
+  const apkStatusTimerRef = useRef<number | null>(null);
   const [syncSnap, setSyncSnap] = useState<LocalSyncSnapshot>(() => syncClient.getSnapshot());
   const peerDeviceMapRef = useRef<Record<string, number>>({});
   const applyingRemoteLobbyRef = useRef(false);
 
-  useEffect(() => {
-    return listenForApkUpdate((info) => {
-      setApkUpdate(info);
-    });
+  const showApkStatus = useCallback((next: ApkUpdateState, autoClearMs?: number) => {
+    if (apkStatusTimerRef.current !== null) {
+      window.clearTimeout(apkStatusTimerRef.current);
+      apkStatusTimerRef.current = null;
+    }
+    setApkStatus(next);
+    if (autoClearMs && autoClearMs > 0) {
+      apkStatusTimerRef.current = window.setTimeout(() => {
+        setApkStatus((prev) => (prev && prev.status !== 'ready' && prev.status !== 'checking' && prev.status !== 'downloading' ? null : prev));
+        apkStatusTimerRef.current = null;
+      }, autoClearMs);
+    }
   }, []);
+
+  useEffect(() => {
+    const offReady = listenForApkUpdate((info) => {
+      setApkUpdate(info);
+      showApkStatus({
+        status: 'ready',
+        message: `MAJ v${info.versionName} prête à installer !`,
+        versionCode: info.versionCode,
+        versionName: info.versionName,
+      });
+    });
+    const offStatus = listenForApkUpdateStatus((st) => {
+      if (st.status === 'ready' && st.versionCode > 0) {
+        setApkUpdate({ versionCode: st.versionCode, versionName: st.versionName || `1.0.${st.versionCode}` });
+        showApkStatus(st);
+      } else if (st.status === 'checking' || st.status === 'downloading') {
+        showApkStatus(st);
+      } else {
+        const clearMs = st.status === 'signature-mismatch' ? 8000 : 5000;
+        showApkStatus(st, clearMs);
+      }
+    });
+    // Also catch a pending update that finished before React mounted
+    const pollTimer = window.setTimeout(() => {
+      if (hasPendingApkUpdate()) {
+        checkApkUpdateNow();
+      }
+    }, 600);
+    return () => {
+      offReady();
+      offStatus();
+      window.clearTimeout(pollTimer);
+      if (apkStatusTimerRef.current !== null) {
+        window.clearTimeout(apkStatusTimerRef.current);
+      }
+    };
+  }, [showApkStatus]);
+
+  const handleCheckApkUpdate = useCallback(() => {
+    if (!isNativeApkEnvironment()) {
+      showApkStatus(
+        {
+          status: 'up-to-date',
+          message: 'Version navigateur : la MÀJ auto Wi-Fi est active sur l’APK Android.',
+          versionCode: 0,
+          versionName: '',
+        },
+        4500
+      );
+      return;
+    }
+    const ver = getInstalledApkVersion();
+    showApkStatus({
+      status: 'checking',
+      message: ver ? `Vérification… (installée v${ver})` : 'Vérification sur GitHub…',
+      versionCode: 0,
+      versionName: ver ?? '',
+    });
+    checkApkUpdateNow();
+    // Safety fallback if native side doesn't answer within 15s
+    if (apkStatusTimerRef.current !== null) {
+      window.clearTimeout(apkStatusTimerRef.current);
+    }
+    apkStatusTimerRef.current = window.setTimeout(() => {
+      setApkStatus((prev) =>
+        prev && prev.status === 'checking'
+          ? {
+              status: 'error',
+              message: 'Aucune réponse. Vérifiez votre Wi-Fi ou GitHub Releases.',
+              versionCode: 0,
+              versionName: '',
+            }
+          : prev
+      );
+      apkStatusTimerRef.current = window.setTimeout(() => setApkStatus(null), 5000);
+    }, 15000);
+  }, [showApkStatus]);
 
   const [hudList, setHudList] = useState<PlayerHudSnapshot[]>([]);
   const [minimapTrack, setMinimapTrack] = useState<MinimapPoint[]>([]);
@@ -744,16 +841,6 @@ export default function App() {
         </div>
       )}
 
-      {screen === 'title' && apkUpdate && (
-        <button
-          type="button"
-          onClick={triggerApkInstall}
-          className="fixed bottom-3 right-3 z-30 inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-emerald-400/70 bg-emerald-500 px-3.5 py-2 text-xs font-bold text-slate-950 shadow-lg hover:bg-emerald-400 cursor-pointer"
-        >
-          <span>Installer MAJ v{apkUpdate.versionName}</span>
-        </button>
-      )}
-
       {screen === 'title' && (
         <TitleOverlay
           career={career}
@@ -811,6 +898,10 @@ export default function App() {
           onToggleSmartSteering={toggleSmartSteering}
           onRenamePlayer={(name) => updatePlayer(myPrimarySlot, { name }, false)}
           syncBadge={syncSnap.connected ? `BT · ${syncSnap.peers.length + 1}` : null}
+          apkUpdate={apkUpdate}
+          apkStatus={apkStatus}
+          onCheckApkUpdate={handleCheckApkUpdate}
+          onInstallApkUpdate={triggerApkInstall}
         />
       )}
 

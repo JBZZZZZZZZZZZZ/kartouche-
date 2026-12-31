@@ -184,7 +184,7 @@ public class ApkUpdater {
         }
     }
 
-    private boolean verifyDownloadedApk(File apkFile, int expectedVersionCode) {
+    private String verifyDownloadedApkWithReason(File apkFile, int expectedVersionCode) {
         try {
             PackageManager pm = activity.getPackageManager();
             int flag = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P
@@ -193,24 +193,37 @@ public class ApkUpdater {
 
             PackageInfo installedInfo = pm.getPackageInfo(activity.getPackageName(), flag);
             PackageInfo archiveInfo = pm.getPackageArchiveInfo(apkFile.getAbsolutePath(), flag);
-            if (archiveInfo == null) return false;
+            if (archiveInfo == null) return "invalid";
 
             // 1. Même identifiant de paquet
-            if (!activity.getPackageName().equals(archiveInfo.packageName)) return false;
+            if (!activity.getPackageName().equals(archiveInfo.packageName)) return "invalid";
 
             // 2. Version strictement supérieure et conforme au manifeste
             long installedCode = extractVersionCode(installedInfo);
             long archiveCode = extractVersionCode(archiveInfo);
-            if (archiveCode <= installedCode || archiveCode != expectedVersionCode) return false;
+            if (archiveCode <= installedCode || archiveCode != expectedVersionCode) return "invalid";
 
             // 3. Signature cryptographique strictement identique à l'app installée
             byte[] installedDigest = getSigningCertDigest(installedInfo);
             byte[] archiveDigest = getSigningCertDigest(archiveInfo);
-            if (installedDigest == null || archiveDigest == null) return false;
-            return MessageDigest.isEqual(installedDigest, archiveDigest);
+            if (installedDigest == null || archiveDigest == null) return "signature-mismatch";
+            return MessageDigest.isEqual(installedDigest, archiveDigest) ? "ok" : "signature-mismatch";
         } catch (Exception ignored) {
-            return false;
+            return "invalid";
         }
+    }
+
+    private boolean verifyDownloadedApk(File apkFile, int expectedVersionCode) {
+        return "ok".equals(verifyDownloadedApkWithReason(apkFile, expectedVersionCode));
+    }
+
+    private static String escapeJsString(String raw) {
+        if (raw == null) return "";
+        return raw
+            .replace("\\", "\\\\")
+            .replace("'", "\\'")
+            .replace("\r", " ")
+            .replace("\n", " ");
     }
 
     private String getManifestUrl() {
@@ -221,26 +234,51 @@ public class ApkUpdater {
     }
 
     public void checkOnWifi(boolean force) {
-        if (!isOnWifi()) return;
+        if (!isOnWifi()) {
+            if (force) {
+                notifyWebStatus("no-wifi", "Connectez-vous au Wi-Fi pour vérifier.", 0, "");
+            }
+            return;
+        }
         String manifestUrl = getManifestUrl();
-        if (!isAllowedHttpsUrl(manifestUrl)) return;
-
-        long now = System.currentTimeMillis();
-        if (!force && now - lastCheckAt < CHECK_INTERVAL_MS) {
-            if (pendingApk != null && pendingApk.exists()) {
-                notifyWebUpdateReady(pendingVersionCode, pendingVersionName);
+        if (!isAllowedHttpsUrl(manifestUrl)) {
+            if (force) {
+                notifyWebStatus("error", "URL de mise à jour non configurée.", 0, "");
             }
             return;
         }
 
-        if (!busy.compareAndSet(false, true)) return;
+        if (pendingApk != null && pendingApk.exists() && pendingVersionCode > getInstalledVersionCode()) {
+            notifyWebUpdateReady(pendingVersionCode, pendingVersionName);
+            if (!force) return;
+        }
+
+        long now = System.currentTimeMillis();
+        if (!force && now - lastCheckAt < CHECK_INTERVAL_MS) {
+            return;
+        }
+
+        if (!busy.compareAndSet(false, true)) {
+            if (force) {
+                notifyWebStatus("checking", "Vérification déjà en cours…", 0, "");
+            }
+            return;
+        }
         lastCheckAt = now;
+        if (force) {
+            notifyWebStatus("checking", "Vérification sur GitHub…", 0, "");
+        }
 
         executor.execute(() -> {
             File partApk = null;
             try {
                 String jsonText = fetchText(manifestUrl);
-                if (jsonText == null || jsonText.isEmpty()) return;
+                if (jsonText == null || jsonText.isEmpty()) {
+                    if (force) {
+                        notifyWebStatus("error", "Impossible de lire version.json sur GitHub.", 0, "");
+                    }
+                    return;
+                }
 
                 JSONObject manifest = new JSONObject(jsonText);
                 int remoteCode = manifest.optInt("versionCode", 0);
@@ -249,17 +287,35 @@ public class ApkUpdater {
                 String expectedSha256 = manifest.optString("sha256", "").trim().toLowerCase(Locale.ROOT);
 
                 int installedCode = getInstalledVersionCode();
-                if (remoteCode <= installedCode
-                    || !isAllowedHttpsUrl(apkUrl)
-                    || !isValidSha256Hex(expectedSha256)) {
+                String installedName = getInstalledVersionName();
+                if (remoteCode <= installedCode) {
+                    if (force) {
+                        notifyWebStatus("up-to-date", "Déjà à jour (v" + installedName + ").", installedCode, installedName);
+                    }
+                    return;
+                }
+                if (!isAllowedHttpsUrl(apkUrl) || !isValidSha256Hex(expectedSha256)) {
+                    if (force) {
+                        notifyWebStatus("error", "Manifeste de mise à jour invalide.", remoteCode, remoteName);
+                    }
                     return;
                 }
 
                 // Vérifie une seconde fois qu'on est bien toujours en Wi-Fi avant le téléchargement
-                if (!isOnWifi()) return;
+                if (!isOnWifi()) {
+                    if (force) {
+                        notifyWebStatus("no-wifi", "Wi-Fi interrompu avant téléchargement.", remoteCode, remoteName);
+                    }
+                    return;
+                }
+
+                notifyWebStatus("downloading", "Téléchargement v" + remoteName + "…", remoteCode, remoteName);
 
                 File updatesDir = new File(activity.getCacheDir(), "updates");
-                if (!updatesDir.exists() && !updatesDir.mkdirs()) return;
+                if (!updatesDir.exists() && !updatesDir.mkdirs()) {
+                    notifyWebStatus("error", "Stockage cache indisponible.", remoteCode, remoteName);
+                    return;
+                }
 
                 File targetApk = new File(updatesDir, "Kartouche-update.apk");
                 partApk = new File(updatesDir, "Kartouche-update.apk.part");
@@ -269,6 +325,7 @@ public class ApkUpdater {
                 String actualSha256 = downloadFileAndComputeSha256(apkUrl, partApk);
                 if (actualSha256 == null || !partApk.exists() || partApk.length() < 100_000L) {
                     safeDelete(partApk);
+                    notifyWebStatus("error", "Téléchargement incomplet.", remoteCode, remoteName);
                     return;
                 }
 
@@ -278,12 +335,24 @@ public class ApkUpdater {
                     actualSha256.getBytes(StandardCharsets.US_ASCII)
                 )) {
                     safeDelete(partApk);
+                    notifyWebStatus("error", "Vérification SHA-256 échouée.", remoteCode, remoteName);
                     return;
                 }
 
                 // 2. Contrôle paquet, version et signature identique à l'app installée
-                if (!verifyDownloadedApk(partApk, remoteCode)) {
+                String verifyResult = verifyDownloadedApkWithReason(partApk, remoteCode);
+                if (!"ok".equals(verifyResult)) {
                     safeDelete(partApk);
+                    if ("signature-mismatch".equals(verifyResult)) {
+                        notifyWebStatus(
+                            "signature-mismatch",
+                            "v" + remoteName + " trouvée mais signature différente (mode debug). Installez-la depuis GitHub Releases.",
+                            remoteCode,
+                            remoteName
+                        );
+                    } else {
+                        notifyWebStatus("error", "APK téléchargé invalide.", remoteCode, remoteName);
+                    }
                     return;
                 }
 
@@ -291,6 +360,7 @@ public class ApkUpdater {
                     targetApk.delete();
                 if (!partApk.renameTo(targetApk)) {
                     safeDelete(partApk);
+                    notifyWebStatus("error", "Impossible d'enregistrer la mise à jour.", remoteCode, remoteName);
                     return;
                 }
 
@@ -300,6 +370,9 @@ public class ApkUpdater {
                 notifyWebUpdateReady(remoteCode, remoteName);
             } catch (Exception ignored) {
                 safeDelete(partApk);
+                if (force) {
+                    notifyWebStatus("error", "Erreur réseau lors de la vérification.", 0, "");
+                }
             } finally {
                 busy.set(false);
             }
@@ -392,10 +465,27 @@ public class ApkUpdater {
         return null;
     }
 
+    private void notifyWebStatus(String status, String message, int versionCode, String versionName) {
+        final String safeStatus = escapeJsString(status);
+        final String safeMsg = escapeJsString(message);
+        final String safeName = sanitizeVersionName(versionName, versionCode);
+        final String js = "window.dispatchEvent(new CustomEvent('kartouche:apk-update-status',{detail:{status:'"
+            + safeStatus + "',message:'" + safeMsg + "',versionCode:" + versionCode
+            + ",versionName:'" + escapeJsString(safeName) + "'}}));";
+        mainHandler.post(() -> {
+            if (webView != null) {
+                webView.evaluateJavascript(js, null);
+            }
+        });
+    }
+
     private void notifyWebUpdateReady(int versionCode, String versionName) {
         final String safeName = sanitizeVersionName(versionName, versionCode);
         final String js = "window.dispatchEvent(new CustomEvent('kartouche:apk-update-ready',{detail:{versionCode:"
-            + versionCode + ",versionName:'" + safeName + "'}}));";
+            + versionCode + ",versionName:'" + escapeJsString(safeName) + "'}}));"
+            + "window.dispatchEvent(new CustomEvent('kartouche:apk-update-status',{detail:{status:'ready',message:'MAJ v"
+            + escapeJsString(safeName) + " prête !',versionCode:" + versionCode
+            + ",versionName:'" + escapeJsString(safeName) + "'}}));";
         mainHandler.post(() -> {
             if (webView != null) {
                 webView.evaluateJavascript(js, null);
@@ -406,11 +496,23 @@ public class ApkUpdater {
     public void launchInstaller() {
         mainHandler.post(() -> {
             File apk = pendingApk;
-            if (apk == null || !apk.exists()) return;
+            if (apk == null || !apk.exists()) {
+                notifyWebStatus("error", "Aucune mise à jour prête.", 0, "");
+                return;
+            }
             // Revérifie une dernière fois la signature juste avant d'ouvrir l'installateur système
-            if (!verifyDownloadedApk(apk, pendingVersionCode)) {
+            String verifyResult = verifyDownloadedApkWithReason(apk, pendingVersionCode);
+            if (!"ok".equals(verifyResult)) {
                 safeDelete(apk);
                 pendingApk = null;
+                notifyWebStatus(
+                    "signature-mismatch".equals(verifyResult) ? "signature-mismatch" : "error",
+                    "signature-mismatch".equals(verifyResult)
+                        ? "Signature différente : installez l'APK manuellement sur GitHub."
+                        : "APK invalide, relancez la vérification.",
+                    pendingVersionCode,
+                    pendingVersionName
+                );
                 return;
             }
 
