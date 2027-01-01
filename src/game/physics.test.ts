@@ -140,6 +140,25 @@ test('all circuits receive deterministic raised bridges, rolling relief and a ju
   }
 });
 
+test('nearest-track lookup projects onto the continuous road ribbon, including the lap seam', () => {
+  const circuit = getCircuitById('stadium');
+  const samples = buildTrackSamples(circuit, 420);
+
+  for (const [segmentIndex, alpha] of [[117, 0.37], [samples.length - 1, 0.61]] as const) {
+    const a = samples[segmentIndex];
+    const b = samples[(segmentIndex + 1) % samples.length];
+    const x = a.x + (b.x - a.x) * alpha;
+    const y = a.y + (b.y - a.y) * alpha;
+    const z = a.z + (b.z - a.z) * alpha;
+    const near = findNearestTrackSample(samples, x, z, segmentIndex);
+
+    assert.ok(near.distXZ < 0.0001, 'a point on the rendered segment should have zero lateral distance');
+    assert.equal(near.index, segmentIndex);
+    assert.ok(Math.abs(near.t - (segmentIndex + alpha) / samples.length) < 0.000001);
+    assert.ok(Math.abs(near.sample.y - y) < 0.000001, 'track height should interpolate continuously between road samples');
+  }
+});
+
 test('banked road physics matches the rendered road cross-slope', () => {
   const circuit = getCircuitById('stadium');
   const samples = buildTrackSamples(circuit, 420);
