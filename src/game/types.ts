@@ -459,6 +459,7 @@ export interface KartPhysicsState {
   shrinkTimer: number;      // shrunk by Kamek crystal
   stallTimer: number;       // start-boost backfire stutter
   trickAnimTimer: number;   // mid-air 360 trick flip visual timer
+  wheelieAngle: number;    // rear-wheel lift angle used by motorcycles
   slowMalusTimer: number;   // active EMP / Curse slowdown malus
   smokeMalusTimer: number;  // active brief handling fog malus
   activeMalusLabel: string | null;
