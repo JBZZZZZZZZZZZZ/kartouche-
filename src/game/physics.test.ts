@@ -17,6 +17,7 @@ import {
   normalizeAngleDiff,
   getTrackSurfaceHeight,
   interpolateTrackSampleAtT,
+  isTInZone,
   sampleTrackAtT,
 } from './trackMath';
 import { CUPS, MAX_RACE_COINS } from './catalog';
@@ -654,6 +655,36 @@ test('recover-to-track lifts a fallen kart back onto the road centerline cleanly
   assert.ok(k.y >= nearest.sample.y, 'recovered kart must lift above track');
   assert.ok(k.invulnTimer > 1.0);
   assert.ok(Math.abs(k.heading - computeTrackHeading(nearest.sample)) < 0.05);
+});
+
+test('recovery after a bridge fall chooses a usable point outside the bridge gap', () => {
+  const circuit = getCircuitById('stadium');
+  const samples = buildTrackSamples(circuit, 420);
+  const dropZones = getCircuitDropZones(circuit);
+  assert.ok(dropZones.length > 0, 'test circuit should contain a bridge gap');
+  const [gapStart, gapEnd] = dropZones[0];
+  const gapLength = (gapEnd - gapStart + 1) % 1;
+  const gapMidpoint = (gapStart + gapLength * 0.5) % 1;
+  const gapSample = interpolateTrackSampleAtT(samples, gapMidpoint);
+  const paint = getCharacterPaint('maya');
+  const kart = createInitialKartState({
+    id: 34, name: 'Kart tombé du pont', isHuman: true, playerSlot: 0, characterId: 'maya',
+    personality: 'line', kartId: 'falcon', paintHex: paint.hex, accentHex: paint.accentHex,
+    startSample: gapSample, row: 0, colOffset: 0,
+  });
+  kart.x = gapSample.x;
+  kart.y = -10;
+  kart.z = gapSample.z;
+  kart.trackT = gapMidpoint;
+  kart.fallen = true;
+
+  recoverKartToTrack(kart, samples, circuit, 1);
+
+  assert.equal(kart.fallen, false);
+  assert.equal(isTInZone(kart.trackT, dropZones), false, 'recovery must not place the kart back over the open bridge deck');
+  assert.ok(kart.y > getTrackSurfaceHeight(interpolateTrackSampleAtT(samples, kart.trackT), 0, circuit.roadHalfWidth));
+  assert.ok(Math.abs(kart.progress - ((kart.lap - 1) + kart.trackT)) < 0.000001);
+  assert.equal(kart.onRoad, true);
 });
 
 test('drift tiers, weighted boost/malus items, medals, and unlocks all work', () => {
