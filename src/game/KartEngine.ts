@@ -59,6 +59,7 @@ import {
   computeMinimapPoints,
   computeTrackHeading,
   findNearestTrackSample,
+  getTrackSurfaceHeight,
   normalizeAngleDiff,
   sampleTrackAtT,
   type TrackSample,
@@ -3537,7 +3538,17 @@ export class KartEngine {
       const squishXZ = k.squishTimer > 0 ? 1.24 : 1.0;
       rig.bodyTilt.scale.set(squishXZ, squishY, squishXZ);
 
-      const groundY = isBattle ? 0 : (this.samples[Math.floor(k.trackT * this.samples.length) % this.samples.length]?.y ?? k.y);
+      const shadowSample = isBattle
+        ? undefined
+        : this.samples[Math.floor(k.trackT * this.samples.length) % this.samples.length];
+      const signedLateral = shadowSample
+        ? (k.x - shadowSample.x) * shadowSample.rx + (k.z - shadowSample.z) * shadowSample.rz
+        : 0;
+      const groundY = isBattle
+        ? 0
+        : shadowSample
+        ? getTrackSurfaceHeight(shadowSample, signedLateral, this.circuit.roadHalfWidth)
+        : k.y;
       rig.shadowDisc.position.y = Math.max(-3, -Math.max(0, k.y - groundY) + 0.05);
 
       rig.frontWheels.forEach((fw) => {
