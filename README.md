@@ -87,7 +87,11 @@ En partie solo au clavier, W/A/Q/D/S sont également acceptées pour conduire. F
 | Utiliser un objet | F |
 | Revenir sur la piste | V |
 
-### Commandes générales
+### Affichage mobile
+
+Le jeu reste verrouillé en portrait sur Android. La caméra de course conserve un horizon vertical fixe : les dérapages et les mouvements du kart ne font pas pivoter toute l'image.
+
+## Commandes générales
 
 | Action | Touche |
 |---|---|
