@@ -3497,17 +3497,18 @@ export class KartEngine {
       const k = this.karts[i];
       const rig = this.rigs[i];
       rig.root.position.set(k.x, k.y, k.z);
-      const roadSample = isBattle
-        ? undefined
-        : this.samples[Math.floor(k.trackT * this.samples.length) % this.samples.length];
-      const roadSignedLateral = roadSample
-        ? (k.x - roadSample.x) * roadSample.rx + (k.z - roadSample.z) * roadSample.rz
-        : 0;
-      // Bank the complete rig (including wheels) with the road while grounded.
+      const roadNear =
+        !isBattle && this.samples.length > 0
+          ? findNearestTrackSample(this.samples, k.x, k.z, Math.floor(k.trackT * this.samples.length))
+          : undefined;
+      const roadSample = roadNear?.sample;
+      const roadSignedLateral = roadNear?.signedLateral ?? 0;
+      // Bank the complete rig (including wheels) with the actual nearby road surface.
       // Steering/drift lean remains a separate body-only animation below.
-      const roadBankAngle = roadSample && k.grounded && k.onRoad
-        ? getTrackBankAngle(roadSample)
-        : 0;
+      const roadBankAngle =
+        roadNear && k.grounded && roadNear.distXZ <= this.circuit.roadHalfWidth + 1.0
+          ? getTrackBankAngle(roadNear.sample)
+          : 0;
       rig.root.rotation.set(0, k.heading, roadBankAngle, 'YXZ');
 
       const sScale = k.shrinkTimer > 0 ? 0.62 : 1.0;
@@ -3560,8 +3561,8 @@ export class KartEngine {
 
       const groundY = isBattle
         ? 0
-        : roadSample
-        ? getTrackSurfaceHeight(roadSample, roadSignedLateral, this.circuit.roadHalfWidth)
+        : roadNear
+        ? getTrackSurfaceHeight(roadNear.sample, roadSignedLateral, this.circuit.roadHalfWidth)
         : k.y;
       rig.shadowDisc.position.y = Math.max(-3, -Math.max(0, k.y - groundY) + 0.05);
 
