@@ -71,6 +71,9 @@ jobs:
           if (report.error) console.log('AUDIT ERROR:', JSON.stringify(report.error));
           NODE
 
+      - name: Enforce dependency security audit
+        run: npm audit --audit-level=low
+
       - name: TypeScript validation
         run: npm run lint
 
