@@ -3592,7 +3592,7 @@ export class KartEngine {
       // 360-degree mid-air trick flip + subtle lateral corner roll & acceleration pitch
       const trickFlip = k.trickAnimTimer > 0 ? (1 - k.trickAnimTimer / 0.52) * Math.PI * 2 : 0;
       const boostSquat = k.boostTimer > 0 ? -0.055 : 0;
-      const extraCornerRoll = k.visualSteer * speedRatio * (rig.category === 'moto' ? 0.16 : 0.06);
+      const extraCornerRoll = k.visualSteer * speedRatio * (rig.category === 'moto' ? 0.10 : 0.06);
       rig.bodyTilt.rotation.x = k.pitch + k.wheelieAngle + boostSquat + trickFlip;
       rig.bodyTilt.rotation.z = k.roll + extraCornerRoll + k.antigravBank;
       const squishY = k.squishTimer > 0 ? 0.38 : 1.0;
@@ -3621,7 +3621,7 @@ export class KartEngine {
           rig.steeringPivot.rotation.z = k.visualSteer * 1.45;
         }
       }
-      rig.driverGroup.rotation.z = k.visualSteer * (rig.category === 'moto' ? 0.24 : 0.16) * (0.4 + speedRatio * 0.6);
+      rig.driverGroup.rotation.z = k.visualSteer * (rig.category === 'moto' ? 0.15 : 0.16) * (0.4 + speedRatio * 0.6);
       if (rig.armLeftPivot && rig.armRightPivot) {
         const armYaw = k.visualSteer * (rig.category === 'moto' || rig.category === 'quad' ? 0.34 : 0.18);
         rig.armLeftPivot.rotation.y = armYaw;
