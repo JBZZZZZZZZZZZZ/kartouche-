@@ -685,6 +685,46 @@ function addUniversalTracksideDecor(
   const dummy = new THREE.Object3D();
   const tint = new THREE.Color();
   const decorGroup = new THREE.Group();
+  const tracksideIsClear = (x: number, z: number, clearance: number, sourceIndex: number): boolean => {
+    const minSq = clearance * clearance;
+    for (let k = 0; k < n; k++) {
+      const indexDistance = Math.abs(k - sourceIndex);
+      if (Math.min(indexDistance, n - indexDistance) <= 4) continue;
+      const sample = samples[k];
+      const dx = x - sample.x;
+      const dz = z - sample.z;
+      if (dx * dx + dz * dz < minSq) return false;
+    }
+    return true;
+  };
+  const safeTracksidePoint = (
+    sample: TrackSample,
+    sourceIndex: number,
+    preferredSide: number,
+    minDistance: number,
+    clearance: number
+  ) => {
+    for (let sideTry = 0; sideTry < 2; sideTry++) {
+      const side = sideTry === 0 ? preferredSide : -preferredSide;
+      for (let step = 0; step < 36; step++) {
+        const distance = minDistance + step * 4;
+        const x = sample.x + sample.rx * side * distance;
+        const z = sample.z + sample.rz * side * distance;
+        if (tracksideIsClear(x, z, clearance, sourceIndex)) {
+          return { x, z, side, distance };
+        }
+      }
+    }
+    // Extremely tight layouts get a much wider fallback rather than a prop being placed over asphalt.
+    const side = preferredSide;
+    const distance = minDistance + 260;
+    return {
+      x: sample.x + sample.rx * side * distance,
+      z: sample.z + sample.rz * side * distance,
+      side,
+      distance,
+    };
+  };
 
   // 1) Festival spectator grandstands flanking the Start/Finish straight & mid-lap!
   const crowdTex = createGrandstandCrowdTexture(renderer);
@@ -718,13 +758,14 @@ function addUniversalTracksideDecor(
     { t: 0.48, side: -1, len: 20 },
   ];
   standSlots.forEach(({ t, side, len }) => {
-    const s = sampleTrackAtT(samples, t);
+    const sourceIndex = Math.floor(t * n) % n;
+    const s = samples[sourceIndex];
     const dist = circuit.roadHalfWidth + OFFROAD_RAIL_OFFSET + 10.0;
-    const gx = s.x + s.rx * side * dist;
-    const gz = s.z + s.rz * side * dist;
-    const yaw = Math.atan2(s.tx, s.tz) + (side > 0 ? -Math.PI / 2 : Math.PI / 2);
-    addGrandstand(decorGroup, gx, s.y - 0.1, gz, yaw, crowdMat, frameMat, roofMat, isSoftwareGl, len);
-    addBlob(gx, s.y + 0.04, gz, len * 0.42);
+    const point = safeTracksidePoint(s, sourceIndex, side, dist, circuit.roadHalfWidth + 5.0);
+    const surfaceY = getTrackSurfaceHeight(s, point.side * point.distance, circuit.roadHalfWidth);
+    const yaw = Math.atan2(s.tx, s.tz) + (point.side > 0 ? -Math.PI / 2 : Math.PI / 2);
+    addGrandstand(decorGroup, point.x, surfaceY - 0.18, point.z, yaw, crowdMat, frameMat, roofMat, isSoftwareGl, len);
+    addBlob(point.x, surfaceY - 0.04, point.z, len * 0.42);
   });
 
   // 2) Crisp chevron sponsor barrier boards hugging outer curves (speed cue + Mario Kart framing!)
@@ -755,8 +796,9 @@ function addUniversalTracksideDecor(
     if (Math.abs(turn) < 0.045) continue;
     const outerSide = turn > 0 ? 1 : -1;
     const dist = circuit.roadHalfWidth + OFFROAD_RAIL_OFFSET + 0.9;
-    const bankLift = Math.sin(s.bank) * circuit.roadHalfWidth * 0.45 * outerSide;
-    dummy.position.set(s.x + s.rx * outerSide * dist, s.y + bankLift + 0.95, s.z + s.rz * outerSide * dist);
+    const point = safeTracksidePoint(s, i, outerSide, dist, circuit.roadHalfWidth + 1.5);
+    const surfaceY = getTrackSurfaceHeight(s, point.side * point.distance, circuit.roadHalfWidth);
+    dummy.position.set(point.x, surfaceY + 0.87, point.z);
     dummy.rotation.set(0, yaw, 0);
     dummy.scale.set(1, 1, 1);
     dummy.updateMatrix();
@@ -816,10 +858,11 @@ function addUniversalTracksideDecor(
     const s = samples[Math.floor((i / lampCount) * n) % n];
     const side = i % 2 === 0 ? 1 : -1;
     const dist = circuit.roadHalfWidth + OFFROAD_RAIL_OFFSET + 2.8;
-    const lx = s.x + s.rx * side * dist;
-    const lz = s.z + s.rz * side * dist;
-    const bankLift = Math.sin(s.bank) * circuit.roadHalfWidth * 0.45 * side;
-    const baseY = s.y + bankLift;
+    const point = safeTracksidePoint(s, Math.floor((i / lampCount) * n) % n, side, dist, circuit.roadHalfWidth + 5.2);
+    const lx = point.x;
+    const lz = point.z;
+    const actualSide = point.side;
+    const baseY = getTrackSurfaceHeight(s, actualSide * point.distance, circuit.roadHalfWidth);
     const yaw = Math.atan2(-s.tx, -s.tz);
 
     dummy.position.set(lx, baseY + 3.7, lz);
@@ -828,15 +871,15 @@ function addUniversalTracksideDecor(
     dummy.updateMatrix();
     poles.setMatrixAt(i, dummy.matrix);
 
-    const inX = lx - s.rx * side * 0.92;
-    const inZ = lz - s.rz * side * 0.92;
+    const inX = lx - s.rx * actualSide * 0.92;
+    const inZ = lz - s.rz * actualSide * 0.92;
     dummy.position.set(inX, baseY + 7.35, inZ);
     dummy.rotation.set(0, yaw, 0);
     dummy.updateMatrix();
     arms.setMatrixAt(i, dummy.matrix);
 
-    const bx = lx - s.rx * side * 1.68;
-    const bz = lz - s.rz * side * 1.68;
+    const bx = lx - s.rx * actualSide * 1.68;
+    const bz = lz - s.rz * actualSide * 1.68;
     dummy.position.set(bx, baseY + 6.95, bz);
     dummy.scale.setScalar(1);
     dummy.updateMatrix();
@@ -872,18 +915,21 @@ function addUniversalTracksideDecor(
     const s = samples[Math.floor(((i + 0.5) / flagCount) * n) % n];
     const side = i % 2 === 0 ? -1 : 1;
     const dist = circuit.roadHalfWidth + OFFROAD_RAIL_OFFSET + 3.2;
-    const fx = s.x + s.rx * side * dist;
-    const fz = s.z + s.rz * side * dist;
+    const sourceIndex = Math.floor(((i + 0.5) / flagCount) * n) % n;
+    const point = safeTracksidePoint(s, sourceIndex, side, dist, circuit.roadHalfWidth + 2.5);
+    const fx = point.x;
+    const fz = point.z;
+    const surfaceY = getTrackSurfaceHeight(s, point.side * point.distance, circuit.roadHalfWidth);
     const yaw = Math.atan2(-s.tx, -s.tz);
-    dummy.position.set(fx, s.y + 3.0, fz);
+    dummy.position.set(fx, surfaceY + 2.92, fz);
     dummy.rotation.set(0, yaw, 0);
     dummy.scale.set(1, 1, 1);
     dummy.updateMatrix();
     fPoles.setMatrixAt(i, dummy.matrix);
 
-    const bx = fx + s.rx * side * 1.05;
-    const by = s.y + 5.2;
-    const bz = fz + s.rz * side * 1.05;
+    const bx = fx + s.rx * point.side * 1.05;
+    const by = surfaceY + 5.12;
+    const bz = fz + s.rz * point.side * 1.05;
     flagBaseX[i] = bx;
     flagBaseY[i] = by;
     flagBaseZ[i] = bz;
