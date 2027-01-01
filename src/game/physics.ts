@@ -293,6 +293,7 @@ export function createInitialKartState(params: {
     onIce: false,
     onMud: false,
     wrongWay: false,
+    wrongWayTimer: 0,
     fallen: false,
     recoverTimer: 0,
     invulnTimer: 0,
@@ -454,6 +455,7 @@ export function recoverKartToTrack(
   kart.invulnTimer = 2.0;
   kart.obstacleCooldown = 0.25;
   kart.wrongWay = false;
+  kart.wrongWayTimer = 0;
   kart.lastSafeX = kart.x;
   kart.lastSafeY = circuit
     ? getTrackSurfaceHeight(safeSample, safeLat, circuit.roadHalfWidth)
@@ -461,6 +463,39 @@ export function recoverKartToTrack(
   kart.lastSafeZ = kart.z;
   kart.lastSafeHeading = kart.heading;
   kart.lastSafeT = safeSample.t;
+}
+
+/**
+ * Requires a sustained, clearly reversed heading before showing the wrong-way warning.
+ * Launches, tight corners and brief spin-outs can momentarily oppose the road tangent.
+ */
+export function updateWrongWayState(
+  kart: KartPhysicsState,
+  trackSample: TrackSample,
+  raceTime: number,
+  dt: number,
+  onRoad: boolean
+): boolean {
+  const horizontalTangentLength = Math.hypot(trackSample.tx, trackSample.tz) || 1;
+  const forwardX = -Math.sin(kart.heading);
+  const forwardZ = -Math.cos(kart.heading);
+  const forwardDot =
+    (forwardX * trackSample.tx + forwardZ * trackSample.tz) / horizontalTangentLength;
+  const clearlyReversed =
+    raceTime >= 4 &&
+    kart.speed > 8 &&
+    kart.grounded &&
+    !kart.fallen &&
+    onRoad &&
+    kart.spinoutTimer <= 0.05 &&
+    kart.freezeTimer <= 0 &&
+    forwardDot < -0.72;
+
+  kart.wrongWayTimer = clearlyReversed
+    ? Math.min(1, (kart.wrongWayTimer ?? 0) + dt)
+    : Math.max(0, (kart.wrongWayTimer ?? 0) - dt * 2.5);
+  kart.wrongWay = kart.wrongWayTimer >= 0.55;
+  return kart.wrongWay;
 }
 
 export function stepKartPhysics(
@@ -1012,10 +1047,14 @@ export function stepKartPhysics(
   kart.wheelSpin += kart.speed * dt * 2.2;
   kart.squashY = dampScalar(kart.squashY, 1, 14, dt);
 
-  // Wrong-way detection
-  const forwardDot = fx * afterNear.sample.tx + fz * afterNear.sample.tz;
-  kart.wrongWay = kart.speed > 4 && forwardDot < -0.35;
-  events.wrongWay = kart.wrongWay;
+  // Require sustained reverse travel on the road; brief heading changes are not enough.
+  events.wrongWay = updateWrongWayState(
+    kart,
+    afterNear.sample,
+    raceTime,
+    dt,
+    afterNear.distXZ <= trackHalfW + 1
+  );
 
   // Checkpoint & Lap progression
   const q = Math.floor(afterNear.t * 4);
