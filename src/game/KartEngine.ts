@@ -3774,7 +3774,8 @@ export class KartEngine {
     const prevRoll = this.camRoll[camIdx] ?? 0;
     const nextRoll = prevRoll + (targetRoll - prevRoll) * (1 - Math.exp(-7.5 * dt));
     this.camRoll[camIdx] = nextRoll;
-    cam.rotation.z += flipFaceToFace ? -nextRoll : nextRoll;
+    // Assign an absolute roll angle. Adding the angle every frame caused cumulative camera banking.
+    cam.rotation.z = flipFaceToFace ? -nextRoll : nextRoll;
 
     // Wide dynamic FOV surging dramatically on high speed, glide, boosts, Star Power, Cannon & Bullet Bill!
     const isWarp = k.bulletTimer > 0 || k.vehicleMode === 'cannon';
