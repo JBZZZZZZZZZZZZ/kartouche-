@@ -14,6 +14,7 @@ import {
   getCircuitReliefHeight,
   getCircuitGroundY,
   getTrackBankAngle,
+  normalizeAngleDiff,
   getTrackSurfaceHeight,
   sampleTrackAtT,
 } from './trackMath';
@@ -135,6 +136,7 @@ test('all circuits receive deterministic raised bridges, rolling relief and a ju
     const gapLength = (gap[1] - gap[0] + 1) % 1;
     assert.ok(gapLength > 0.005 && gapLength < 0.007, `${circuit.id} gap length should remain bounded`);
     assert.ok(circuit.rampTs.length > 0, `${circuit.id} needs a ramp leading to its gap`);
+    assert.ok(circuit.modules?.secretPaths?.length, `${circuit.id} should expose at least one route choice`);
   }
 });
 
@@ -285,7 +287,7 @@ test('characters are purely cosmetic while vehicles differentiate heavy tanks fr
   assert.ok(lightMoto.drift > heavyTank.drift + 2);
 });
 
-test('mass-weighted collision locks heavy kart, swerves light kart by weight diff, and never slows either', () => {
+test('collisions share separation by mass and soften head-on contacts', () => {
   const circuit = getCircuitById('stadium');
   const samples = buildTrackSamples(circuit, 240);
   const quad = createInitialKartState({
@@ -298,6 +300,8 @@ test('mass-weighted collision locks heavy kart, swerves light kart by weight dif
     personality: 'drift', kartId: 'viper-moto', paintHex: '#22d3ee', accentHex: '#fff',
     startSample: samples[10], row: 0, colOffset: 0,
   });
+
+  // Side contact at equal forward speed should separate both karts without fake speed loss.
   quad.heading = 0;
   moto.heading = 0;
   quad.speed = 38;
@@ -307,53 +311,126 @@ test('mass-weighted collision locks heavy kart, swerves light kart by weight dif
   moto.x = quad.x + 0.8;
   moto.z = quad.z;
   const qStartX = quad.x;
-  const qStartZ = quad.z;
   const mStartX = moto.x;
 
-  const hits = resolveKartCollisions([quad, moto]);
-  assert.equal(hits.length, 1);
-  assert.equal(quad.x, qStartX, 'Heavier kart must not move on X');
-  assert.equal(quad.z, qStartZ, 'Heavier kart must not move on Z');
-  assert.equal(quad.speed, 38, 'Heavier kart must not slow down');
-  assert.equal(moto.speed, 36, 'Lighter kart must not slow down');
-  const motoDeltaLarge = Math.abs(moto.x - mStartX);
-  assert.ok(motoDeltaLarge > 1.8, `Light moto must swerve sharply (${motoDeltaLarge.toFixed(2)})`);
-  assert.ok(Math.abs(moto.lateralSpeed) >= 13, `Light moto should gain strong lateral swerve (${moto.lateralSpeed.toFixed(2)})`);
+  const sideHits = resolveKartCollisions([quad, moto]);
+  assert.equal(sideHits.length, 1);
+  const quadShift = Math.abs(quad.x - qStartX);
+  const motoShift = Math.abs(moto.x - mStartX);
+  assert.ok(quadShift > 0.05, 'the heavier kart should still yield slightly on contact');
+  assert.ok(motoShift > quadShift * 1.5, 'the lighter motorcycle should receive more positional displacement');
+  assert.equal(quad.speed, 38, 'side contact without closing velocity should preserve the quad speed');
+  assert.equal(moto.speed, 36, 'side contact without closing velocity should preserve the moto speed');
 
-  // Smaller weight difference (Kart 7 vs Buggy 6) produces a noticeably smaller swerve
-  const kart = createInitialKartState({
-    id: 2, name: 'Maya', isHuman: true, playerSlot: 0, characterId: 'maya',
-    personality: 'line', kartId: 'falcon', paintHex: '#f5a623', accentHex: '#fff',
-    startSample: samples[10], row: 0, colOffset: 0,
-  });
-  const buggy = createInitialKartState({
-    id: 3, name: 'Sam', isHuman: true, playerSlot: 1, characterId: 'sam',
-    personality: 'line', kartId: 'dune-buggy', paintHex: '#22d3ee', accentHex: '#fff',
-    startSample: samples[10], row: 0, colOffset: 0,
-  });
-  kart.heading = 0;
-  buggy.heading = 0;
-  kart.speed = 34;
-  buggy.speed = 34;
-  kart.x = samples[10].x;
-  kart.z = samples[10].z;
-  buggy.x = kart.x + 0.8;
-  buggy.z = kart.z;
-  const kStartX = kart.x;
-  const bStartX = buggy.x;
+  // Head-on contact removes momentum from both vehicles, with the lighter one losing more.
+  quad.x = samples[35].x;
+  quad.z = samples[35].z;
+  quad.heading = 0;
+  quad.speed = 30;
+  quad.lateralSpeed = 0;
+  quad.spinoutTimer = 0;
+  moto.x = quad.x;
+  moto.z = quad.z - 0.8;
+  moto.heading = Math.PI;
+  moto.speed = 30;
+  moto.lateralSpeed = 0;
+  moto.spinoutTimer = 0;
 
-  resolveKartCollisions([kart, buggy]);
-  assert.equal(kart.x, kStartX, 'Slightly heavier kart must still not budge');
-  assert.equal(kart.speed, 34);
-  assert.equal(buggy.speed, 34);
-  const buggyDeltaSmall = Math.abs(buggy.x - bStartX);
+  const headOnHits = resolveKartCollisions([quad, moto]);
+  assert.equal(headOnHits.length, 1);
+  assert.ok(quad.speed < 30 && moto.speed < 30, 'a head-on impact should remove forward speed from both karts');
   assert.ok(
-    motoDeltaLarge > buggyDeltaSmall,
-    `Larger weight diff must push farther (${motoDeltaLarge.toFixed(2)} vs ${buggyDeltaSmall.toFixed(2)})`
+    30 - quad.speed < 30 - moto.speed,
+    'the heavier quad should retain more speed than the lighter motorcycle'
+  );
+});
+
+test('AI uses circuit width, brakes for tight corners, and commits to an unlocked shortcut', () => {
+  const stadium = getCircuitById('stadium');
+  const samples = buildTrackSamples(stadium, 420);
+  const start = samples[128];
+  const paint = getCharacterPaint('maya');
+  const baseBot = createInitialKartState({
+    id: 40, name: 'IA', isHuman: false, playerSlot: 4, characterId: 'maya',
+    personality: 'line', kartId: 'falcon', paintHex: paint.hex, accentHex: paint.accentHex,
+    startSample: start, row: 0, colOffset: 0,
+  });
+  baseBot.x = start.x + start.rx * 8.3;
+  baseBot.y = start.y;
+  baseBot.z = start.z + start.rz * 8.3;
+  baseBot.heading = computeTrackHeading(start);
+  baseBot.trackT = start.t;
+  baseBot.speed = 26;
+  baseBot.laneOffset = 5.2;
+  baseBot.aiLaneTimer = 5;
+
+  const wideInput = buildAiControlInput(
+    { ...baseBot }, samples, '150cc', 0, 1 / 60, stadium, 1
+  );
+  const narrowInput = buildAiControlInput(
+    { ...baseBot }, samples, '150cc', 0, 1 / 60, { ...stadium, roadHalfWidth: 10.8 }, 1
   );
   assert.ok(
-    Math.abs(moto.lateralSpeed) > Math.abs(buggy.lateralSpeed),
-    `Larger weight diff must cause stronger swerve (${moto.lateralSpeed.toFixed(2)} vs ${buggy.lateralSpeed.toFixed(2)})`
+    Math.abs(narrowInput.steerAnalog ?? 0) > Math.abs(wideInput.steerAnalog ?? 0),
+    'a narrower circuit should make the AI correct an identical lateral offset more strongly'
+  );
+
+  // Find the sharpest look-ahead bend on the city spline for a deterministic braking check.
+  const city = getCircuitById('city');
+  const citySamples = buildTrackSamples(city, 420);
+  let cornerIndex = 0;
+  let maxCornerAngle = 0;
+  const nearOffset = 13;
+  const farOffset = 29;
+  for (let i = 0; i < citySamples.length; i++) {
+    const target = citySamples[(i + nearOffset) % citySamples.length];
+    const far = citySamples[(i + farOffset) % citySamples.length];
+    const angle = Math.abs(normalizeAngleDiff(computeTrackHeading(far) - computeTrackHeading(target)));
+    if (angle > maxCornerAngle) {
+      maxCornerAngle = angle;
+      cornerIndex = i;
+    }
+  }
+  assert.ok(maxCornerAngle > 0.3, 'city track should expose a meaningful corner for the AI test');
+  const cornerStart = citySamples[cornerIndex];
+  const fastBot = createInitialKartState({
+    id: 41, name: 'IA rapide', isHuman: false, playerSlot: 4, characterId: 'maya',
+    personality: 'line', kartId: 'falcon', paintHex: paint.hex, accentHex: paint.accentHex,
+    startSample: cornerStart, row: 0, colOffset: 0,
+  });
+  fastBot.x = cornerStart.x;
+  fastBot.y = cornerStart.y;
+  fastBot.z = cornerStart.z;
+  fastBot.heading = computeTrackHeading(cornerStart);
+  fastBot.trackT = cornerStart.t;
+  fastBot.speed = 52;
+  fastBot.aiLaneTimer = 5;
+  const cornerInput = buildAiControlInput(fastBot, citySamples, '200cc', 0, 1 / 60, city, 1);
+  assert.equal(cornerInput.brake, true, 'AI should brake when approaching a tight corner above its target speed');
+  assert.equal(cornerInput.throttle, false, 'AI should not accelerate while actively braking');
+
+  // The city shortcut opens on lap two; AI should steer toward its right-side entrance only then.
+  const shortcut = city.modules?.secretPaths?.[0];
+  assert.ok(shortcut, 'city should define a shortcut');
+  const approach = sampleTrackAtT(citySamples, shortcut.startT - 0.02);
+  const shortcutBot = createInitialKartState({
+    id: 42, name: 'IA raccourci', isHuman: false, playerSlot: 4, characterId: 'maya',
+    personality: 'line', kartId: 'falcon', paintHex: paint.hex, accentHex: paint.accentHex,
+    startSample: approach, row: 0, colOffset: 0,
+  });
+  shortcutBot.x = approach.x;
+  shortcutBot.y = approach.y;
+  shortcutBot.z = approach.z;
+  shortcutBot.heading = computeTrackHeading(approach);
+  shortcutBot.trackT = approach.t;
+  shortcutBot.speed = 26;
+  shortcutBot.laneOffset = 0;
+  shortcutBot.aiLaneTimer = 5;
+  const closedInput = buildAiControlInput({ ...shortcutBot }, citySamples, '150cc', 0, 1 / 60, city, 1);
+  const openInput = buildAiControlInput({ ...shortcutBot }, citySamples, '150cc', 0, 1 / 60, city, 2);
+  assert.ok(
+    Math.abs(openInput.steerAnalog ?? 0) > Math.abs(closedInput.steerAnalog ?? 0) + 0.1,
+    'AI should take the shortcut approach when its lap condition is met'
   );
 });
 
@@ -452,6 +529,10 @@ test('drift tiers, weighted boost/malus items, medals, and unlocks all work', ()
   assert.ok(backItems.has('bullet-bill'));
   assert.ok(backItems.has('mega-turbo'));
   assert.ok(backItems.has('kamek'));
+  assert.ok(backItems.has('emp'));
+  assert.ok(backItems.has('curse'));
+  assert.ok(backItems.has('shield'));
+  assert.ok(backItems.has('magnet'));
   assert.ok(!backItems.has('banana'));
 
   const bobOmbItems = new Set<string>();
@@ -462,6 +543,11 @@ test('drift tiers, weighted boost/malus items, medals, and unlocks all work', ()
   for (let i = 0; i < 40; i++) frontItems.add(rollWeightedItem(1, i / 40));
   assert.ok(frontItems.has('banana'));
   assert.ok(frontItems.has('shell'));
+  assert.ok(frontItems.has('shield'));
+  assert.ok(frontItems.has('magnet'));
+  assert.ok(!frontItems.has('blue-shell'));
+  assert.ok(!frontItems.has('bullet-bill'));
+  assert.ok(!frontItems.has('curse'));
 
   const circuit = getCircuitById('stadium');
   const samples = buildTrackSamples(circuit, 260);
