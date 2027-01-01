@@ -1,4 +1,4 @@
-import { sampleTrackAtT, type TrackSample } from './trackMath';
+import { getTrackSurfaceHeight, sampleTrackAtT, type TrackSample } from './trackMath';
 import type {
   BumperDef,
   CannonDef,
@@ -256,7 +256,8 @@ export function evaluateTrafficPose(
   convoy: TrafficConvoyDef,
   idx: number,
   elapsedTrackTime: number,
-  samples: TrackSample[]
+  samples: TrackSample[],
+  roadHalfWidth = 0
 ): WorldEntityPose {
   const dir = convoy.direction ?? 1;
   if (convoy.mode === 'crossing') {
@@ -270,7 +271,7 @@ export function evaluateTrafficPose(
     const z = s.z + s.rz * lat;
     const heading = Math.atan2(-s.rx, -s.rz);
     const warningActive = Math.abs(lat) < span * 0.92;
-    return { x, y: s.y, z, heading, t: ct, lateral: lat, warningActive };
+    return { x, y: roadHalfWidth > 0 ? getTrackSurfaceHeight(s, lat, roadHalfWidth) : s.y, z, heading, t: ct, lateral: lat, warningActive };
   }
 
   const spacing = 1 / Math.max(1, convoy.count);
@@ -281,7 +282,7 @@ export function evaluateTrafficPose(
   const heading = dir === 1 ? headingBase : headingBase + Math.PI;
   return {
     x: s.x + s.rx * lat,
-    y: s.y,
+    y: roadHalfWidth > 0 ? getTrackSurfaceHeight(s, lat, roadHalfWidth) : s.y,
     z: s.z + s.rz * lat,
     heading,
     t,
@@ -292,7 +293,8 @@ export function evaluateTrafficPose(
 export function evaluateSpherePose(
   sphere: RollingSphereDef,
   elapsedTrackTime: number,
-  samples: TrackSample[]
+  samples: TrackSample[],
+  roadHalfWidth = 0
 ): WorldEntityPose {
   const s = sampleTrackAtT(samples, sphere.t);
   const u = elapsedTrackTime * sphere.speed * 0.16 + sphere.phaseOffset;
@@ -303,7 +305,7 @@ export function evaluateSpherePose(
   const lat = latNorm * sphere.lateralSpan;
   return {
     x: s.x + s.rx * lat,
-    y: s.y + sphere.radius * 0.92,
+    y: (roadHalfWidth > 0 ? getTrackSurfaceHeight(s, lat, roadHalfWidth) : s.y) + sphere.radius * 0.92,
     z: s.z + s.rz * lat,
     heading: Math.atan2(-s.rx, -s.rz),
     t: sphere.t,
@@ -314,7 +316,8 @@ export function evaluateSpherePose(
 export function evaluateBumperPose(
   bumper: BumperDef,
   elapsedTrackTime: number,
-  samples: TrackSample[]
+  samples: TrackSample[],
+  roadHalfWidth = 0
 ): WorldEntityPose {
   const s = sampleTrackAtT(samples, bumper.t);
   const move = bumper.moveSpan
@@ -323,7 +326,7 @@ export function evaluateBumperPose(
   const lat = bumper.lateralOffset + move;
   return {
     x: s.x + s.rx * lat,
-    y: s.y,
+    y: roadHalfWidth > 0 ? getTrackSurfaceHeight(s, lat, roadHalfWidth) : s.y,
     z: s.z + s.rz * lat,
     heading: Math.atan2(-s.tx, -s.tz),
     t: bumper.t,
@@ -691,7 +694,7 @@ export function applyTrackModulesToKart(
   // 9. Dynamic Obstacles — Bumpers (radial restitution OR antigrav Spin-Boost!)
   if (modules.bumpers && kart.bumperCooldown <= 0) {
     for (const b of modules.bumpers) {
-      const pose = evaluateBumperPose(b, elapsedTrackTime, samples);
+      const pose = evaluateBumperPose(b, elapsedTrackTime, samples, circuit.roadHalfWidth);
       const dx = kart.x - pose.x;
       const dz = kart.z - pose.z;
       const dist = Math.hypot(dx, dz);
@@ -768,7 +771,7 @@ export function applyTrackModulesToKart(
   // 12. Dynamic Obstacles — Rolling Spheres
   if (modules.spheres) {
     for (const sp of modules.spheres) {
-      const pose = evaluateSpherePose(sp, elapsedTrackTime, samples);
+      const pose = evaluateSpherePose(sp, elapsedTrackTime, samples, circuit.roadHalfWidth);
       const dx = kart.x - pose.x;
       const dz = kart.z - pose.z;
       const dist = Math.hypot(dx, dz);
@@ -789,7 +792,7 @@ export function applyTrackModulesToKart(
   if (modules.traffic) {
     for (const convoy of modules.traffic) {
       for (let idx = 0; idx < convoy.count; idx++) {
-        const pose = evaluateTrafficPose(convoy, idx, elapsedTrackTime, samples);
+        const pose = evaluateTrafficPose(convoy, idx, elapsedTrackTime, samples, circuit.roadHalfWidth);
         const dx = kart.x - pose.x;
         const dz = kart.z - pose.z;
         const dist = Math.hypot(dx, dz);
