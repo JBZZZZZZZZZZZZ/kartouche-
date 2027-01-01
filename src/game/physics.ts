@@ -5,6 +5,7 @@ import {
   findNearestTrackSample,
   getCircuitDropZones,
   getTrackSurfaceHeight,
+  interpolateTrackSampleAtT,
   isTInZone,
   normalizeAngleDiff,
   sampleTrackAtT,
@@ -391,7 +392,7 @@ export function recoverKartToTrack(
 ): void {
   const nearest = findNearestTrackSample(samples, kart.x, kart.z, Math.floor(kart.trackT * samples.length));
   // Prefer nearest safe track centerline slightly ahead, avoiding any collapsed trackChunk!
-  const safeSample = sampleTrackAtT(samples, nearest.t);
+  const safeSample = interpolateTrackSampleAtT(samples, nearest.t);
   let safeLat = 0;
   if (circuit) {
     if (!isChunkActiveForSafeRecovery(circuit, safeSample.t, 0, leaderLap)) {
@@ -535,7 +536,7 @@ export function stepKartPhysics(
 
   // Bullet Bill autopilot rocket follows track centerline smoothly at high speed
   if (kart.bulletTimer > 0) {
-    const ahead = sampleTrackAtT(samples, nearest.t + 0.025);
+    const ahead = interpolateTrackSampleAtT(samples, nearest.t + 0.025);
     const desiredHeading = Math.atan2(-(ahead.x - kart.x), -(ahead.z - kart.z));
     const diff = normalizeAngleDiff(desiredHeading - kart.heading);
     kart.heading += diff * Math.min(1, dt * 8.5);
@@ -644,7 +645,7 @@ export function stepKartPhysics(
 
       // Smart Steering (Aide au braquage): gently guides kart inward near road edges
       if (smartSteering && kart.distFromCenter > trackHalfW * 0.62 && kart.speed > 6 && !kart.fallen) {
-        const ahead = sampleTrackAtT(samples, nearest.t + 0.02);
+        const ahead = interpolateTrackSampleAtT(samples, nearest.t + 0.02);
         const safeHeading = Math.atan2(-(ahead.x - kart.x), -(ahead.z - kart.z));
         const edgeRatio = Math.min(1, (kart.distFromCenter - trackHalfW * 0.62) / (trackHalfW * 0.45));
         const steerDiff = normalizeAngleDiff(safeHeading - kart.heading);
@@ -1089,8 +1090,8 @@ export function buildAiControlInput(
 
   const speedLookAhead = 0.018 + Math.max(0, Math.min(48, kart.speed)) * 0.00028;
   const lookAhead = Math.max(0.018, Math.min(0.035, speedLookAhead));
-  const targetSample = sampleTrackAtT(samples, near.t + lookAhead);
-  const farSample = sampleTrackAtT(samples, near.t + lookAhead * 2.25);
+  const targetSample = interpolateTrackSampleAtT(samples, near.t + lookAhead);
+  const farSample = interpolateTrackSampleAtT(samples, near.t + lookAhead * 2.25);
   const safeLane = circuit
     ? getSafeAiLateralTarget(circuit, targetSample.t, desiredLane, leaderLap)
     : desiredLane;
