@@ -9,6 +9,9 @@ import {
   computeMinimapPoints,
   computeTrackHeading,
   findNearestTrackSample,
+  getCircuitBridgeTs,
+  getCircuitDropZones,
+  getCircuitReliefHeight,
   sampleTrackAtT,
 } from './trackMath';
 import { CUPS, MAX_RACE_COINS } from './catalog';
@@ -110,6 +113,65 @@ test('all 10 circuits are wider (>=23m), longer (>1900m), with valid splines and
       assert.ok(p.x >= 0 && p.x <= 100 && p.y >= 0 && p.y <= 100);
     }
   }
+});
+
+test('all circuits receive deterministic raised bridges, rolling relief and a jump gap', () => {
+  assert.equal(CIRCUITS.length, 10);
+  for (const circuit of CIRCUITS) {
+    const [bridgeA, bridgeB] = getCircuitBridgeTs(circuit);
+    assert.ok(getCircuitReliefHeight(circuit, bridgeA) > 2.8, `${circuit.id} first bridge should rise above the baseline`);
+    assert.ok(getCircuitReliefHeight(circuit, bridgeB) > 2.3, `${circuit.id} second bridge should rise above the baseline`);
+    assert.deepEqual(getCircuitBridgeTs(circuit), getCircuitBridgeTs(circuit), 'bridge placement must be deterministic');
+    const [gap] = getCircuitDropZones(circuit);
+    assert.ok(gap, `${circuit.id} should have one bridge gap`);
+    const gapLength = (gap[1] - gap[0] + 1) % 1;
+    assert.ok(gapLength > 0.005 && gapLength < 0.007, `${circuit.id} gap length should remain bounded`);
+    assert.ok(circuit.rampTs.length > 0, `${circuit.id} needs a ramp leading to its gap`);
+  }
+});
+
+test('motorcycles can hold a wheelie and automatically trick-boost from ramps', () => {
+  const circuit = getCircuitById('stadium');
+  const samples = buildTrackSamples(circuit, 420);
+  const paint = getCharacterPaint('zoe');
+  const wheelieStart = sampleTrackAtT(samples, 0.08);
+  const wheelieBike = createInitialKartState({
+    id: 21, name: 'Moto wheelie', isHuman: true, playerSlot: 0, characterId: 'zoe',
+    personality: 'line', kartId: 'viper-moto', paintHex: paint.hex, accentHex: paint.accentHex,
+    startSample: wheelieStart, row: 0, colOffset: 0,
+  });
+  wheelieBike.x = wheelieStart.x;
+  wheelieBike.y = wheelieStart.y;
+  wheelieBike.z = wheelieStart.z;
+  wheelieBike.heading = computeTrackHeading(wheelieStart);
+  wheelieBike.speed = 22;
+  stepKartPhysics(
+    wheelieBike,
+    { ...NO_INPUT, throttle: true, drift: true },
+    samples, circuit, '150cc', 3, 5, 1 / 60
+  );
+  assert.ok(wheelieBike.wheelieAngle > 0.04, 'holding drift + throttle in a straight line should lift the front wheel');
+  assert.equal(wheelieBike.grounded, true, 'a wheelie should not turn into a hop');
+
+  const rampStart = sampleTrackAtT(samples, circuit.rampTs[0]);
+  const stuntBike = createInitialKartState({
+    id: 22, name: 'Moto stunt', isHuman: true, playerSlot: 0, characterId: 'zoe',
+    personality: 'line', kartId: 'viper-moto', paintHex: paint.hex, accentHex: paint.accentHex,
+    startSample: rampStart, row: 0, colOffset: 0,
+  });
+  stuntBike.x = rampStart.x;
+  stuntBike.y = rampStart.y;
+  stuntBike.z = rampStart.z;
+  stuntBike.heading = computeTrackHeading(rampStart);
+  stuntBike.speed = 25;
+  const stuntEvents = stepKartPhysics(
+    stuntBike,
+    { ...NO_INPUT, throttle: true },
+    samples, circuit, '150cc', 3, 6, 1 / 60
+  );
+  assert.equal(stuntEvents.trick, true, 'motorcycle ramp launch should trigger a stunt');
+  assert.equal(stuntEvents.boosted, true, 'motorcycle stunt should reward a boost');
+  assert.ok(stuntBike.boostTimer > 0.9);
 });
 
 test('multi-device allocation splits 4 players across 3 phones cleanly on chosen device', () => {
