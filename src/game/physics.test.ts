@@ -194,6 +194,50 @@ test('off-road bump height eases smoothly away from the asphalt edge', () => {
   assert.ok(Math.abs(justPastEdge) < 0.02, `height should not jump at the edge, got ${justPastEdge.toFixed(4)}`);
 });
 
+test('circuit grip changes steering response and braking overrides throttle', () => {
+  const circuit = getCircuitById('stadium');
+  const samples = buildTrackSamples(circuit, 420);
+  const start = sampleTrackAtT(samples, 0.04);
+  const paint = getCharacterPaint('maya');
+  const createTestKart = (id: number) => {
+    const kart = createInitialKartState({
+      id, name: 'Kart test grip', isHuman: true, playerSlot: 0, characterId: 'maya',
+      personality: 'line', kartId: 'falcon', paintHex: paint.hex, accentHex: paint.accentHex,
+      startSample: start, row: 0, colOffset: 0,
+    });
+    kart.x = start.x;
+    kart.y = start.y;
+    kart.z = start.z;
+    kart.heading = computeTrackHeading(start);
+    kart.speed = 28;
+    return kart;
+  };
+
+  const lowGripKart = createTestKart(51);
+  const highGripKart = createTestKart(52);
+  const initialHeading = lowGripKart.heading;
+  stepKartPhysics(
+    lowGripKart, { ...NO_INPUT, throttle: true, steerAnalog: 0.65 },
+    samples, { ...circuit, gripMultiplier: 0.85 }, '150cc', 3, 10, 1 / 60
+  );
+  stepKartPhysics(
+    highGripKart, { ...NO_INPUT, throttle: true, steerAnalog: 0.65 },
+    samples, { ...circuit, gripMultiplier: 1.1 }, '150cc', 3, 10, 1 / 60
+  );
+  const lowGripTurn = Math.abs(normalizeAngleDiff(lowGripKart.heading - initialHeading));
+  const highGripTurn = Math.abs(normalizeAngleDiff(highGripKart.heading - initialHeading));
+  assert.ok(highGripTurn > lowGripTurn, 'higher circuit grip should give a stronger steering response');
+
+  const brakingKart = createTestKart(53);
+  brakingKart.speed = 20;
+  stepKartPhysics(
+    brakingKart, { ...NO_INPUT, throttle: true, brake: true },
+    samples, circuit, '150cc', 3, 10, 1 / 60
+  );
+  assert.ok(brakingKart.speed >= 0 && brakingKart.speed < 20, 'brake + throttle should slow down without reversing');
+});
+
+
 test('motorcycles can hold a wheelie and automatically trick-boost from ramps', () => {
   const circuit = getCircuitById('stadium');
   const samples = buildTrackSamples(circuit, 420);
