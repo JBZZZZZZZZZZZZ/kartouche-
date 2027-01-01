@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { sampleTrackAtT, type TrackSample } from './trackMath';
+import { getTrackSurfaceHeight, sampleTrackAtT, type TrackSample } from './trackMath';
 import {
   computeBeatClock,
   evaluateBumperPose,
@@ -42,7 +42,8 @@ function buildRibbonAlongT(
   endT: number,
   minLat: number,
   maxLat: number,
-  yOffset: number
+  yOffset: number,
+  roadHalfWidth: number
 ): THREE.BufferGeometry {
   const segs = 22;
   const positions: number[] = [];
@@ -54,8 +55,8 @@ function buildRibbonAlongT(
     const t = (((startT + u * span) % 1) + 1) % 1;
     const s = sampleTrackAtT(samples, t);
     positions.push(
-      s.x + s.rx * minLat, s.y + yOffset, s.z + s.rz * minLat,
-      s.x + s.rx * maxLat, s.y + yOffset, s.z + s.rz * maxLat
+      s.x + s.rx * minLat, getTrackSurfaceHeight(s, minLat, roadHalfWidth) + yOffset - 0.08, s.z + s.rz * minLat,
+      s.x + s.rx * maxLat, getTrackSurfaceHeight(s, maxLat, roadHalfWidth) + yOffset - 0.08, s.z + s.rz * maxLat
     );
     uvs.push(0, u * 6, 1, u * 6);
     if (i < segs) {
@@ -95,6 +96,8 @@ export function buildTrackModulesVisuals(circuit: CircuitDef, samples: TrackSamp
   const secretMeshes: TrackModulesVisualRig['secretMeshes'] = [];
 
   const hw = circuit.roadHalfWidth;
+  const surfaceY = (sample: TrackSample, lateral: number, offset = 0) =>
+    getTrackSurfaceHeight(sample, lateral, hw) + offset;
 
   // 1. Submerged water volumes (surface ribbon + entry/exit buoy gates)
   if (modules.waterZones) {
@@ -108,13 +111,13 @@ export function buildTrackModulesVisuals(circuit: CircuitDef, samples: TrackSamp
     const buoyGeo = track(new THREE.CylinderGeometry(0.45, 0.55, 1.8, 10));
     const buoyMat = track(new THREE.MeshStandardMaterial({ color: '#0ea5e9', emissive: '#06b6d4', emissiveIntensity: 0.6 }));
     for (const wz of modules.waterZones) {
-      const geo = track(buildRibbonAlongT(samples, wz.startT, wz.endT, -hw - 1.2, hw + 1.2, 0.55));
+      const geo = track(buildRibbonAlongT(samples, wz.startT, wz.endT, -hw - 1.2, hw + 1.2, 0.55, hw));
       group.add(new THREE.Mesh(geo, waterMat));
       for (const endT of [wz.startT, wz.endT]) {
         const s = sampleTrackAtT(samples, endT);
         for (const side of [-1, 1]) {
           const buoy = new THREE.Mesh(buoyGeo, buoyMat);
-          buoy.position.set(s.x + s.rx * side * (hw + 0.9), s.y + 0.9, s.z + s.rz * side * (hw + 0.9));
+          buoy.position.set(s.x + s.rx * side * (hw + 0.9), surfaceY(s, side * (hw + 0.9)) + 0.82, s.z + s.rz * side * (hw + 0.9));
           group.add(buoy);
         }
       }
@@ -134,12 +137,12 @@ export function buildTrackModulesVisuals(circuit: CircuitDef, samples: TrackSamp
     for (const az of modules.antigravZones) {
       for (const side of [-1, 1]) {
         const lat = side * (hw - 0.35);
-        const geo = track(buildRibbonAlongT(samples, az.startT, az.endT, lat - 0.35, lat + 0.35, 0.25));
+        const geo = track(buildRibbonAlongT(samples, az.startT, az.endT, lat - 0.35, lat + 0.35, 0.25, hw));
         group.add(new THREE.Mesh(geo, railMat));
       }
       const s = sampleTrackAtT(samples, az.startT);
       const arch = new THREE.Mesh(archGeo, archMat);
-      arch.position.set(s.x, s.y + 0.2, s.z);
+      arch.position.set(s.x, surfaceY(s, 0) + 0.12, s.z);
       arch.rotation.y = Math.atan2(-s.tx, -s.tz);
       group.add(arch);
     }
@@ -159,7 +162,7 @@ export function buildTrackModulesVisuals(circuit: CircuitDef, samples: TrackSamp
     for (const gl of modules.glideLaunches) {
       const s = sampleTrackAtT(samples, gl.t);
       const rGroup = new THREE.Group();
-      rGroup.position.set(s.x + s.rx * gl.lateralOffset, s.y + 0.42, s.z + s.rz * gl.lateralOffset);
+      rGroup.position.set(s.x + s.rx * gl.lateralOffset, surfaceY(s, gl.lateralOffset) + 0.34, s.z + s.rz * gl.lateralOffset);
       rGroup.rotation.y = Math.atan2(-s.tx, -s.tz);
       const plate = new THREE.Mesh(rampGeo, rampMat);
       plate.rotation.x = 0.22;
@@ -188,7 +191,7 @@ export function buildTrackModulesVisuals(circuit: CircuitDef, samples: TrackSamp
         const s = sampleTrackAtT(samples, convoy.crossT);
         for (const side of [-1, 1]) {
           const post = new THREE.Mesh(postGeo, postMat);
-          post.position.set(s.x + s.rx * side * (hw + 1.0), s.y + 2.2, s.z + s.rz * side * (hw + 1.0));
+          post.position.set(s.x + s.rx * side * (hw + 1.0), surfaceY(s, side * (hw + 1.0)) + 2.12, s.z + s.rz * side * (hw + 1.0));
           group.add(post);
           const lMat = track(new THREE.MeshBasicMaterial({ color: '#ef4444' }));
           const lamp = new THREE.Mesh(track(new THREE.SphereGeometry(0.55, 10, 10)), lMat);
@@ -238,7 +241,8 @@ export function buildTrackModulesVisuals(circuit: CircuitDef, samples: TrackSamp
         metalness: 0.25,
       }));
       const block = new THREE.Mesh(blockGeo, blockMat);
-      block.position.set(cx, s.y + 8, cz);
+      const deckY = surfaceY(s, cr.lateralOffset);
+      block.position.set(cx, deckY + 7.92, cz);
       group.add(block);
 
       const shadowMat = track(new THREE.MeshBasicMaterial({
@@ -250,7 +254,7 @@ export function buildTrackModulesVisuals(circuit: CircuitDef, samples: TrackSamp
       const shadow = new THREE.Mesh(shadowGeo, shadowMat);
       shadow.rotation.x = -Math.PI / 2;
       shadow.scale.set(cr.radius * 1.15, cr.radius * 1.15, 1);
-      shadow.position.set(cx, s.y + 0.08, cz);
+      shadow.position.set(cx, deckY, cz);
       group.add(shadow);
 
       const shockMat = track(new THREE.MeshBasicMaterial({
@@ -262,10 +266,10 @@ export function buildTrackModulesVisuals(circuit: CircuitDef, samples: TrackSamp
       }));
       const shockwave = new THREE.Mesh(shockGeo, shockMat);
       shockwave.rotation.x = -Math.PI / 2;
-      shockwave.position.set(cx, s.y + 0.14, cz);
+      shockwave.position.set(cx, deckY + 0.06, cz);
       group.add(shockwave);
 
-      crusherMeshes.push({ def: cr, block, shadow, shockwave, baseY: s.y });
+      crusherMeshes.push({ def: cr, block, shadow, shockwave, baseY: deckY });
     }
   }
 
@@ -329,7 +333,8 @@ export function buildTrackModulesVisuals(circuit: CircuitDef, samples: TrackSamp
         depthWrite: false,
       }));
       const column = new THREE.Mesh(colGeo, colMat);
-      column.position.set(gx, s.y + 0.1, gz);
+      const geyserDeckY = surfaceY(s, g.lateralOffset);
+      column.position.set(gx, geyserDeckY + 0.02, gz);
       column.visible = false;
       group.add(column);
 
@@ -343,10 +348,10 @@ export function buildTrackModulesVisuals(circuit: CircuitDef, samples: TrackSamp
       const baseRing = new THREE.Mesh(ringGeo, baseRingMat);
       baseRing.rotation.x = -Math.PI / 2;
       baseRing.scale.set(g.radius, g.radius, 1);
-      baseRing.position.set(gx, s.y + 0.12, gz);
+      baseRing.position.set(gx, geyserDeckY + 0.04, gz);
       group.add(baseRing);
 
-      geyserMeshes.push({ def: g, column, baseRing: baseRingMat, baseY: s.y });
+      geyserMeshes.push({ def: g, column, baseRing: baseRingMat, baseY: geyserDeckY });
     }
   }
 
@@ -363,7 +368,7 @@ export function buildTrackModulesVisuals(circuit: CircuitDef, samples: TrackSamp
         roughness: 0.25,
       }));
       const mesh = new THREE.Mesh(geo, mat);
-      mesh.position.set(s.x + s.rx * pad.lateralOffset, s.y + 0.25, s.z + s.rz * pad.lateralOffset);
+      mesh.position.set(s.x + s.rx * pad.lateralOffset, surfaceY(s, pad.lateralOffset) + 0.17, s.z + s.rz * pad.lateralOffset);
       group.add(mesh);
       elasticMeshes.push({ mesh, phase: i * 1.4 });
     }
@@ -384,7 +389,7 @@ export function buildTrackModulesVisuals(circuit: CircuitDef, samples: TrackSamp
         roughness: 0.3,
       }));
       const barrel = new THREE.Mesh(barrelGeo, mat);
-      barrel.position.set(sStart.x + sStart.rx * c.lateralOffset, sStart.y + 2.2, sStart.z + sStart.rz * c.lateralOffset);
+      barrel.position.set(sStart.x + sStart.rx * c.lateralOffset, surfaceY(sStart, c.lateralOffset) + 2.12, sStart.z + sStart.rz * c.lateralOffset);
       barrel.rotation.y = Math.atan2(-sStart.tx, -sStart.tz);
       barrel.rotation.x = Math.PI * 0.32;
       group.add(barrel);
@@ -416,7 +421,7 @@ export function buildTrackModulesVisuals(circuit: CircuitDef, samples: TrackSamp
         side: THREE.DoubleSide,
         depthWrite: false,
       }));
-      const geo = track(buildRibbonAlongT(samples, cv.startT, cv.endT, cv.minLateral, cv.maxLateral, 0.14));
+      const geo = track(buildRibbonAlongT(samples, cv.startT, cv.endT, cv.minLateral, cv.maxLateral, 0.14, hw));
       group.add(new THREE.Mesh(geo, mat));
       conveyorMats.push(mat);
     }
@@ -438,10 +443,10 @@ export function buildTrackModulesVisuals(circuit: CircuitDef, samples: TrackSamp
         const t = (((rt.startT + u * span) % 1) + 1) % 1;
         const s = sampleTrackAtT(samples, t);
         const mesh = new THREE.Mesh(geo, mat);
-        mesh.position.set(s.x, s.y + 0.14, s.z);
+        mesh.position.set(s.x, surfaceY(s, 0) + 0.06, s.z);
         mesh.rotation.y = Math.atan2(-s.tx, -s.tz);
         group.add(mesh);
-        reactiveTileMeshes.push({ mesh, baseY: s.y + 0.14, phase: i * 0.5 });
+        reactiveTileMeshes.push({ mesh, baseY: surfaceY(s, 0) + 0.06, phase: i * 0.5 });
       }
     }
   }
@@ -451,7 +456,7 @@ export function buildTrackModulesVisuals(circuit: CircuitDef, samples: TrackSamp
     for (const ch of modules.trackChunks) {
       const minLat = ch.side === 'left' ? -hw : ch.side === 'right' ? 0.5 : -hw * 0.52;
       const maxLat = ch.side === 'left' ? -0.5 : ch.side === 'right' ? hw : hw * 0.52;
-      const geo = track(buildRibbonAlongT(samples, ch.startT, ch.endT, minLat, maxLat, 0.16));
+      const geo = track(buildRibbonAlongT(samples, ch.startT, ch.endT, minLat, maxLat, 0.16, hw));
       const mat = track(new THREE.MeshStandardMaterial({
         color: ch.colorHex ?? '#d97706',
         emissive: '#92400e',
@@ -473,7 +478,7 @@ export function buildTrackModulesVisuals(circuit: CircuitDef, samples: TrackSamp
     for (const sp of modules.secretPaths) {
       const minLat = sp.side === 'left' ? -hw - sp.width : hw;
       const maxLat = sp.side === 'left' ? -hw : hw + sp.width;
-      const laneGeo = track(buildRibbonAlongT(samples, sp.startT, sp.endT, minLat, maxLat, 0.12));
+      const laneGeo = track(buildRibbonAlongT(samples, sp.startT, sp.endT, minLat, maxLat, 0.12, hw));
       const laneMat = track(new THREE.MeshBasicMaterial({
         color: sp.colorHex ?? '#34d399',
         transparent: true,
@@ -491,7 +496,7 @@ export function buildTrackModulesVisuals(circuit: CircuitDef, samples: TrackSamp
         side: THREE.DoubleSide,
       }));
       const veil = new THREE.Mesh(veilGeo, veilMat);
-      veil.position.set(s.x + s.rx * sideSign * (hw + sp.width * 0.45), s.y + 2.2, s.z + s.rz * sideSign * (hw + sp.width * 0.45));
+      veil.position.set(s.x + s.rx * sideSign * (hw + sp.width * 0.45), surfaceY(s, sideSign * (hw + sp.width * 0.45)) + 2.12, s.z + s.rz * sideSign * (hw + sp.width * 0.45));
       veil.rotation.y = Math.atan2(-s.tx, -s.tz);
       group.add(veil);
       secretMeshes.push({ def: sp, veil, veilMat });
@@ -527,7 +532,7 @@ export function updateTrackModulesVisuals(
 
   // Update traffic convoys & crossing warnings
   for (const tm of rig.trafficMeshes) {
-    const pose = evaluateTrafficPose(tm.convoy, tm.idx, elapsedTrackTime, samples);
+    const pose = evaluateTrafficPose(tm.convoy, tm.idx, elapsedTrackTime, samples, circuit.roadHalfWidth);
     tm.mesh.position.set(pose.x, pose.y, pose.z);
     tm.mesh.rotation.y = pose.heading;
     if (tm.gateLights.length > 0) {
@@ -552,14 +557,14 @@ export function updateTrackModulesVisuals(
 
   // Update rolling spheres
   for (const sm of rig.sphereMeshes) {
-    const pose = evaluateSpherePose(sm.def, elapsedTrackTime, samples);
+    const pose = evaluateSpherePose(sm.def, elapsedTrackTime, samples, circuit.roadHalfWidth);
     sm.mesh.position.set(pose.x, pose.y, pose.z);
     sm.mesh.rotation.z = -elapsedTrackTime * sm.def.speed;
   }
 
   // Update radial bumpers
   for (const bm of rig.bumperMeshes) {
-    const pose = evaluateBumperPose(bm.def, elapsedTrackTime, samples);
+    const pose = evaluateBumperPose(bm.def, elapsedTrackTime, samples, circuit.roadHalfWidth);
     bm.mesh.position.set(pose.x, pose.y, pose.z);
     const pulse = 1 + beat.pulse * 0.08;
     bm.mesh.scale.set(pulse, 1, pulse);
