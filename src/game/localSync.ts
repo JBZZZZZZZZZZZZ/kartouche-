@@ -37,6 +37,7 @@ export interface CompactKartStatePacket {
   drifting: boolean;
   driftTier: 0 | 1 | 2 | 3;
   boosting: boolean;
+  wheelieAngle?: number;
   lap: number;
   coins: number;
   battleBalloons: number;
