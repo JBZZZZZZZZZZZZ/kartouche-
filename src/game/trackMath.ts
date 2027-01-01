@@ -60,6 +60,22 @@ export function isTInZone(t: number, zones?: [number, number][]): boolean {
   return zones.some(([a, b]) => (a <= b ? w >= a && w <= b : w >= a || w <= b));
 }
 
+/**
+ * Height of the drivable road deck at a lateral position.
+ * Must stay in sync with buildRoadRibbonWithKerbs: the deck is banked
+ * linearly from its centre (+0.08m) to the left/right kerb edges.
+ */
+export function getTrackSurfaceHeight(
+  sample: TrackSample,
+  signedLateral: number,
+  roadHalfWidth: number
+): number {
+  const halfWidth = Math.max(0.001, roadHalfWidth);
+  const lateralRatio = Math.max(-1, Math.min(1, signedLateral / halfWidth));
+  const bankLift = Math.sin(sample.bank) * halfWidth * 0.45;
+  return sample.y + 0.08 + lateralRatio * bankLift;
+}
+
 function getCircuitReliefPhase(circuitId: string): number {
   let hash = 2166136261;
   for (let i = 0; i < circuitId.length; i++) {
