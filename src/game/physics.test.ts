@@ -13,6 +13,7 @@ import {
   getCircuitDropZones,
   getCircuitReliefHeight,
   getCircuitGroundY,
+  getTrackSurfaceHeight,
   sampleTrackAtT,
 } from './trackMath';
 import { CUPS, MAX_RACE_COINS } from './catalog';
@@ -134,6 +135,45 @@ test('all circuits receive deterministic raised bridges, rolling relief and a ju
     assert.ok(gapLength > 0.005 && gapLength < 0.007, `${circuit.id} gap length should remain bounded`);
     assert.ok(circuit.rampTs.length > 0, `${circuit.id} needs a ramp leading to its gap`);
   }
+});
+
+test('grounded vehicles stay flush with the banked deck near both road edges', () => {
+  const circuit = getCircuitById('stadium');
+  const samples = buildTrackSamples(circuit, 420);
+  for (const side of [-1, 1] as const) {
+    const start = samples[128];
+    const lateral = side * circuit.roadHalfWidth * 0.9;
+    const paint = getCharacterPaint('maya');
+    const kart = createInitialKartState({
+      id: side < 0 ? 31 : 32, name: 'Kart en bord de piste', isHuman: true, playerSlot: 0,
+      characterId: 'maya', personality: 'line', kartId: 'falcon',
+      paintHex: paint.hex, accentHex: paint.accentHex,
+      startSample: start, row: 0, colOffset: 0,
+    });
+    kart.x = start.x + start.rx * lateral;
+    kart.y = start.y;
+    kart.z = start.z + start.rz * lateral;
+    kart.heading = computeTrackHeading(start);
+    kart.speed = 0;
+
+    const near = findNearestTrackSample(samples, kart.x, kart.z, 128);
+    const expectedSurfaceY = getTrackSurfaceHeight(near.sample, near.signedLateral, circuit.roadHalfWidth);
+    stepKartPhysics(kart, NO_INPUT, samples, circuit, '150cc', 3, 12, 1 / 60);
+
+    assert.ok(
+      Math.abs(kart.y - expectedSurfaceY) < 0.015,
+      `kart should follow the banked deck on side ${side}: expected ${expectedSurfaceY.toFixed(3)}, got ${kart.y.toFixed(3)}`
+    );
+  }
+});
+
+test('off-road bump height eases smoothly away from the asphalt edge', () => {
+  const circuit = getCircuitById('stadium');
+  const sample = buildTrackSamples(circuit, 420)[128];
+  const atEdge = sampleOffroadHeightOffset(circuit.roadHalfWidth + 0.6, circuit.roadHalfWidth, sample, 1, circuit.biome);
+  const justPastEdge = sampleOffroadHeightOffset(circuit.roadHalfWidth + 0.61, circuit.roadHalfWidth, sample, 1, circuit.biome);
+  assert.equal(atEdge, 0);
+  assert.ok(Math.abs(justPastEdge) < 0.02, `height should not jump at the edge, got ${justPastEdge.toFixed(4)}`);
 });
 
 test('motorcycles can hold a wheelie and automatically trick-boost from ramps', () => {
