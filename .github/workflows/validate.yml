@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - feature/relief-moto-tricks
+      - fix/gameplay-video-review
   workflow_dispatch:
 
 permissions:
