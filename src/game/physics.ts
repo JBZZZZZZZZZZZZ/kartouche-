@@ -728,7 +728,7 @@ export function stepKartPhysics(
   // Guardrail Containment (single source of truth shared with sceneBuilder.ts)
   // Visual guardrail center sits at trackHalfW + OFFROAD_RAIL_OFFSET (9.2m wide off-road shoulder!).
   // Wide vehicles (buggy/quad/bolide) have wheel outer edges ~1.55m from kart center, so clamp at +7.4m!
-  const afterNear = findNearestTrackSample(samples, kart.x, kart.z, nearest.index);
+  let afterNear = findNearestTrackSample(samples, kart.x, kart.z, nearest.index);
   const wallLimit = trackHalfW + GUARDRAIL_WALL_PAD;
 
   const insideDropZone = isTInZone(afterNear.t, getCircuitDropZones(circuit));
@@ -736,6 +736,8 @@ export function stepKartPhysics(
     const sign = afterNear.signedLateral >= 0 ? 1 : -1;
     kart.x = afterNear.sample.x + afterNear.sample.rx * sign * wallLimit;
     kart.z = afterNear.sample.z + afterNear.sample.rz * sign * wallLimit;
+    // Grounding must use the post-collision position, not the pre-clamp lateral offset.
+    afterNear = findNearestTrackSample(samples, kart.x, kart.z, afterNear.index);
     // Slide cleanly along guardrail tangent with a soft inward bounce so karts never stick or clip
     const tangentHeading = computeTrackHeading(afterNear.sample);
     const diff = normalizeAngleDiff(tangentHeading - kart.heading);
