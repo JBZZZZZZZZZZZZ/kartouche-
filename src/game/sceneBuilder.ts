@@ -30,7 +30,7 @@ import {
   createWaterRippleTexture,
 } from './textures';
 import { OFFROAD_RAIL_OFFSET, sampleOffroadHeightOffset } from './physics';
-import { normalizeAngleDiff, sampleTrackAtT, type TrackSample } from './trackMath';
+import { getCircuitBridgeTs, getCircuitDropZones, isTInZone, normalizeAngleDiff, sampleTrackAtT, type TrackSample } from './trackMath';
 import type { CircuitDef } from './types';
 
 export interface SceneFlagAnimState {
@@ -283,7 +283,8 @@ function buildRoadRibbonWithKerbs(
   railMat: THREE.Material,
   postMat: THREE.Material,
   biome: CircuitDef['biome'],
-  groundY: number
+  groundY: number,
+  dropZones: [number, number][] = []
 ): THREE.Group {
   const group = new THREE.Group();
   const n = samples.length;
@@ -430,7 +431,7 @@ function buildRoadRibbonWithKerbs(
     const rv = (i / n) * 80;
     railUv.push(0, rv, 1, rv, 0, rv, 1, rv);
 
-    if (i < n && i % 2 === 0) {
+    if (i < n && i % 2 === 0 && !isTInZone(s.t, dropZones)) {
       [-1, 1].forEach((side) => {
         const px = side < 0 ? rlX - s.rx * 0.22 : rrX + s.rx * 0.22;
         const pz = side < 0 ? rlZ - s.rz * 0.22 : rrZ + s.rz * 0.22;
@@ -443,7 +444,8 @@ function buildRoadRibbonWithKerbs(
       });
     }
 
-    if (i < n) {
+    // Leave a real opening in the deck, kerbs, shoulder and guardrails at each bridge break.
+    if (i < n && !isTInZone(s.t, dropZones) && !isTInZone(aheadS.t, dropZones)) {
       const a = i * 2;
       indices.push(a, a + 1, a + 2, a + 1, a + 3, a + 2);
       grooveIdx.push(a, a + 1, a + 2, a + 1, a + 3, a + 2);
@@ -1997,6 +1999,68 @@ export function buildCircuitScene(
   ground.receiveShadow = true;
   scene.add(ground);
 
+  // Structural bridge piers make the universal raised sections read as real elevated roads.
+  const bridgePierHex =
+    circuit.biome === 'city' || circuit.biome === 'stadium'
+      ? '#52627a'
+      : circuit.biome === 'alpine'
+      ? '#cbd5e1'
+      : circuit.biome === 'volcano'
+      ? '#5b3b40'
+      : '#8b7660';
+  const bridgePierMat = new THREE.MeshStandardMaterial({ color: bridgePierHex, roughness: 0.76, metalness: 0.16 });
+  const bridgeBeamMat = new THREE.MeshStandardMaterial({ color: circuit.rimColor, roughness: 0.42, metalness: 0.38 });
+  for (const bridgeT of getCircuitBridgeTs(circuit)) {
+    const bridgeSample = sampleTrackAtT(samples, bridgeT);
+    const pierHeight = Math.max(2.0, bridgeSample.y - groundY - 0.9);
+    const pierGeo = new THREE.CylinderGeometry(1.35, 1.8, pierHeight, 12);
+    for (const side of [-1, 1]) {
+      const pier = new THREE.Mesh(pierGeo, bridgePierMat);
+      const lateral = side * circuit.roadHalfWidth * 0.68;
+      pier.position.set(
+        bridgeSample.x + bridgeSample.rx * lateral,
+        groundY + pierHeight * 0.5,
+        bridgeSample.z + bridgeSample.rz * lateral
+      );
+      pier.castShadow = !isSoftwareGl;
+      pier.receiveShadow = true;
+      scene.add(pier);
+    }
+    const beam = new THREE.Mesh(
+      new THREE.BoxGeometry(circuit.roadHalfWidth * 1.72, 1.15, 4.2),
+      bridgeBeamMat
+    );
+    beam.position.set(bridgeSample.x, bridgeSample.y - 0.92, bridgeSample.z);
+    beam.rotation.y = Math.atan2(-bridgeSample.tx, -bridgeSample.tz);
+    beam.castShadow = !isSoftwareGl;
+    beam.receiveShadow = true;
+    scene.add(beam);
+    pierGeo.dispose();
+  }
+
+  // Dark floor panels below the bridge breaks clearly reveal the fall zones against the biome terrain.
+  const pitHex =
+    circuit.biome === 'coast' || circuit.biome === 'beach'
+      ? '#073447'
+      : circuit.biome === 'volcano'
+      ? '#241019'
+      : circuit.biome === 'city' || circuit.biome === 'stadium'
+      ? '#10172d'
+      : '#20202b';
+  const pitMat = new THREE.MeshStandardMaterial({ color: pitHex, roughness: 0.95, metalness: 0.08 });
+  for (const [startT, endT] of getCircuitDropZones(circuit)) {
+    const span = (endT - startT + 1) % 1;
+    const pitSample = sampleTrackAtT(samples, (startT + span * 0.5) % 1);
+    const pit = new THREE.Mesh(
+      new THREE.PlaneGeometry(circuit.roadHalfWidth * 2.25, 18),
+      pitMat
+    );
+    pit.rotation.x = -Math.PI / 2;
+    pit.rotation.y = Math.atan2(-pitSample.tx, -pitSample.tz);
+    pit.position.set(pitSample.x, groundY + 0.035, pitSample.z);
+    scene.add(pit);
+  }
+
   // Seamless 360° distant terrain horizon rings eliminate any void past the track
   buildHorizonTerrainRing(
     scene,
@@ -2161,7 +2225,8 @@ export function buildCircuitScene(
       railMat,
       postMat,
       circuit.biome,
-      groundY
+      groundY,
+      getCircuitDropZones(circuit)
     )
   );
 
