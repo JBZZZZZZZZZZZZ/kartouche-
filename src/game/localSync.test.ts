@@ -14,8 +14,13 @@ import {
 import {
   detectLocalTransport,
   encodeSyncPacket,
+  LocalSyncClient,
   LocalPeerSessionState,
+  NATIVE_CONNECTED_EVENT,
+  NATIVE_PEER_COUNT_EVENT,
+  NATIVE_PACKET_EVENT,
   parseSyncPacket,
+  SYNC_PROTOCOL_VERSION,
   type ItemEventSyncPacket,
   type KartoucheNativeBridge,
 } from './localSync';
@@ -45,6 +50,68 @@ test('parseSyncPacket validates room code, schema, and rejects malformed payload
   const parsed = parseSyncPacket(valid, 'VOL404');
   assert.ok(parsed && parsed.type === 'kart:state');
   assert.equal(parsed.coins, 7);
+
+  const hello = parseSyncPacket(
+    JSON.stringify({
+      type: 'peer:hello',
+      roomCode: 'VOL404',
+      senderId: 'dev_a',
+      seq: 1,
+      name: 'Alex',
+      deviceIndex: 1,
+      protocolVersion: 2,
+    }),
+    'VOL404'
+  );
+  assert.ok(hello && hello.type === 'peer:hello');
+  assert.equal(hello.protocolVersion, 2);
+  assert.equal(
+    parseSyncPacket(
+      JSON.stringify({
+        type: 'peer:hello',
+        roomCode: 'VOL404',
+        senderId: 'dev_a',
+        seq: 1,
+        name: 'Alex',
+        deviceIndex: 1,
+        protocolVersion: 'two',
+      }),
+      'VOL404'
+    ),
+    null
+  );
+  const prepare = parseSyncPacket(
+    JSON.stringify({
+      type: 'race:prepare',
+      roomCode: 'VOL404',
+      senderId: 'dev_host',
+      seq: 2,
+      raceId: 'race_one',
+      circuitId: 'solar-canyon',
+      mode: 'grand-prix',
+      engineClass: '150cc',
+      lapsCount: 3,
+      startAtEpochMs: 0,
+    }),
+    'VOL404'
+  );
+  assert.ok(prepare && prepare.type === 'race:prepare');
+  assert.equal(prepare.raceId, 'race_one');
+  const legacyStart = parseSyncPacket(
+    JSON.stringify({
+      type: 'race:start',
+      roomCode: 'VOL404',
+      senderId: 'old_host',
+      seq: 3,
+      circuitId: 'solar-canyon',
+      mode: 'grand-prix',
+      engineClass: '150cc',
+      lapsCount: 3,
+      startAtEpochMs: 1200,
+    }),
+    'VOL404'
+  );
+  assert.ok(legacyStart && legacyStart.type === 'race:start');
 
   // Wrong room code must be rejected
   assert.equal(parseSyncPacket(valid, 'OTHER1'), null);
@@ -94,6 +161,23 @@ test('LocalPeerSessionState tracks peer presence, ignores self, and deduplicates
   assert.equal(dup.accepted, false);
   assert.equal(dup.duplicateEvent, true);
 
+  const hit = {
+    type: 'item:hit' as const,
+    roomCode: 'AERO99',
+    senderId: 'dev_b',
+    seq: 3,
+    eventId: 'evt_shell_42:1',
+    sourceEventId: 'evt_shell_42',
+    ownerSlot: 1,
+    targetSlot: 0,
+    item: 'shell' as const,
+    x: 4,
+    y: 0,
+    z: 9,
+  };
+  assert.equal(state.applyPacket(hit, 1260).accepted, true);
+  assert.equal(state.applyPacket(hit, 1270).duplicateEvent, true);
+
   // Rate limiter enforces 50ms interval
   assert.equal(state.canSendState(1000, 50), true);
   assert.equal(state.canSendState(1020, 50), false);
@@ -133,6 +217,98 @@ test('detectLocalTransport honestly reports offline-only when no native Bluetoot
   }
 });
 
+test('LocalSyncClient keeps legacy peers in limited mode and enables v2 features after negotiation', async () => {
+  const prevWindow = (globalThis as { window?: unknown }).window;
+  const sentPackets: string[] = [];
+  const mockBridge: KartoucheNativeBridge = {
+    transport: 'nearby-connections',
+    startHost: () => {},
+    startJoin: () => {},
+    send: (packet) => sentPackets.push(packet),
+    disconnect: () => {},
+  };
+  const mockWindow = Object.assign(new EventTarget(), {
+    KartoucheNativeBridge: mockBridge,
+    setInterval: globalThis.setInterval.bind(globalThis),
+    clearInterval: globalThis.clearInterval.bind(globalThis),
+    setTimeout: globalThis.setTimeout.bind(globalThis),
+    clearTimeout: globalThis.clearTimeout.bind(globalThis),
+  });
+  const emit = (type: string, detail?: string) => {
+    const event = new Event(type);
+    if (detail !== undefined) Object.defineProperty(event, 'detail', { value: detail });
+    mockWindow.dispatchEvent(event);
+  };
+
+  (globalThis as { window?: unknown }).window = mockWindow;
+  const client = new LocalSyncClient('AERO99', 'dev_local');
+  try {
+    assert.equal(await client.host('Host', 0), true);
+    emit(NATIVE_CONNECTED_EVENT);
+    emit(NATIVE_PEER_COUNT_EVENT, '1');
+    emit(
+      NATIVE_PACKET_EVENT,
+      JSON.stringify({
+        type: 'peer:hello',
+        roomCode: 'AERO99',
+        senderId: 'old_peer',
+        seq: 1,
+        name: 'Old app',
+        deviceIndex: 1,
+      })
+    );
+    assert.equal(client.getSnapshot().protocolReady, true);
+    assert.equal(client.getSnapshot().legacyPeerCount, 1);
+    assert.equal(client.getSnapshot().supportsAuthoritativeItemHits, false);
+    assert.equal(
+      client.send({
+        type: 'live:ping',
+        roomCode: 'AERO99',
+        senderId: client.getLocalPeerId(),
+        seq: client.nextSeq(),
+        clientSentMs: Date.now(),
+      }),
+      true
+    );
+
+    emit(
+      NATIVE_PACKET_EVENT,
+      JSON.stringify({
+        type: 'peer:hello',
+        roomCode: 'AERO99',
+        senderId: 'old_peer',
+        seq: 2,
+        name: 'Updated app',
+        deviceIndex: 1,
+        protocolVersion: SYNC_PROTOCOL_VERSION,
+      })
+    );
+    assert.equal(client.getSnapshot().protocolReady, true);
+    assert.equal(client.getSnapshot().legacyPeerCount, 0);
+    assert.equal(client.getSnapshot().supportsAuthoritativeItemHits, true);
+    assert.equal(client.getSnapshot().lastError, null);
+    assert.equal(
+      client.send({
+        type: 'live:ping',
+        roomCode: 'AERO99',
+        senderId: client.getLocalPeerId(),
+        seq: client.nextSeq(),
+        clientSentMs: Date.now(),
+      }),
+      true
+    );
+    assert.ok(sentPackets.some((raw) => JSON.parse(raw).protocolVersion === SYNC_PROTOCOL_VERSION));
+  } finally {
+    await client.disconnect();
+    client.dispose();
+    if (prevWindow === undefined) {
+      delete (globalThis as { window?: unknown }).window;
+    } else {
+      (globalThis as { window?: unknown }).window = prevWindow;
+    }
+  }
+});
+
 test('canSendState throttles independently per local player slot', () => {
   const state = new LocalPeerSessionState('dev_split', 'DUO777');
   assert.equal(state.canSendState(1000, 50, '1'), true);
@@ -161,6 +337,25 @@ test('LocalPeerSessionState deduplicates repeated race:start bursts by raceId', 
   const dup = state.applyPacket({ ...startPkt, seq: 2 }, 1180);
   assert.equal(dup.accepted, false);
   assert.equal(dup.duplicateEvent, true);
+});
+
+test('LocalPeerSessionState also deduplicates legacy race:start packets without a raceId', () => {
+  const state = new LocalPeerSessionState('dev_guest', 'VOL404');
+  const legacyStart = {
+    type: 'race:start' as const,
+    roomCode: 'VOL404',
+    senderId: 'old_host',
+    seq: 1,
+    circuitId: 'solar-canyon',
+    mode: 'grand-prix' as const,
+    engineClass: '150cc' as const,
+    lapsCount: 3,
+    startAtEpochMs: 123456,
+  };
+  assert.equal(state.applyPacket(legacyStart, 1000).accepted, true);
+  const duplicate = state.applyPacket({ ...legacyStart, seq: 2 }, 1100);
+  assert.equal(duplicate.accepted, false);
+  assert.equal(duplicate.duplicateEvent, true);
 });
 
 test('Live room enforces host-only mode flow -> independent split -> all players ready', () => {

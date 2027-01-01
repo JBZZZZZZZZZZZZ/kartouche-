@@ -14,10 +14,10 @@ import {
 import { CUPS, MAX_RACE_COINS } from './catalog';
 import {
   advanceKartItemQueue,
-  areAllHumanPlayersFinished,
   BATTLE_ARENA_RADIUS,
   buildAiControlInput,
   clampKartInsideGuardrail,
+  completeKartLap,
   computeBaseTopSpeedFromStats,
   createInitialKartState,
   evaluateMedal,
@@ -25,6 +25,7 @@ import {
   getDriftReleaseBoost,
   getDriftTier,
   grantItemToKart,
+  hasRaceReachedFinishThreshold,
   GUARDRAIL_WALL_PAD,
   isRearGuardItem,
   OFFROAD_RAIL_OFFSET,
@@ -56,11 +57,43 @@ const NO_INPUT: ControlInput = {
   driftJustPressed: false,
 };
 
-test('live race waits until every local and remote human slot has finished', () => {
+test('live race ends when every human except the final racer has finished', () => {
   const requiredSlots = [0, 1, 2];
-  assert.equal(areAllHumanPlayersFinished(requiredSlots, new Set([0, 1])), false);
-  assert.equal(areAllHumanPlayersFinished(requiredSlots, new Set([0, 1, 2])), true);
-  assert.equal(areAllHumanPlayersFinished([], new Set()), false);
+  assert.equal(hasRaceReachedFinishThreshold(requiredSlots, new Set([0])), false);
+  assert.equal(hasRaceReachedFinishThreshold(requiredSlots, new Set([0, 1])), true);
+  assert.equal(hasRaceReachedFinishThreshold([0, 1], new Set([0])), true);
+  assert.equal(hasRaceReachedFinishThreshold([0, 1], new Set([0]), false), false);
+  assert.equal(hasRaceReachedFinishThreshold([0, 1], new Set([0, 1]), false), true);
+  assert.equal(hasRaceReachedFinishThreshold([0], new Set()), false);
+  assert.equal(hasRaceReachedFinishThreshold([], new Set()), false);
+});
+
+test('finished racers keep their final lap count while their bot continues racing', () => {
+  const samples = buildTrackSamples(CIRCUITS[0], 100);
+  const character = CHARACTERS[0];
+  const kart = KART_CHASSIS[0];
+  const paint = getCharacterPaint(character.id);
+  const state = createInitialKartState({
+    id: 0,
+    name: 'Pilote',
+    isHuman: true,
+    playerSlot: 0,
+    characterId: character.id,
+    personality: 'line',
+    kartId: kart.id,
+    paintHex: paint.hex,
+    accentHex: paint.accentHex,
+    startSample: sampleTrackAtT(samples, 0),
+    row: 0,
+    colOffset: 0,
+  });
+  state.lap = 3;
+
+  assert.equal(completeKartLap(state, 3, 120), true);
+  assert.equal(state.lap, 3);
+  assert.equal(state.finishedAt, 120);
+  assert.equal(completeKartLap(state, 3, 240), false);
+  assert.equal(state.lap, 3);
 });
 
 test('all 10 circuits are wider (>=23m), longer (>1900m), with valid splines and minimaps', () => {

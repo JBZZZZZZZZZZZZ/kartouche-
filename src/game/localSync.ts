@@ -13,10 +13,13 @@ export type LocalSyncTransportKind = 'native-nearby' | 'offline-only';
 
 export type LocalSyncRole = 'idle' | 'host' | 'guest';
 
+export const SYNC_PROTOCOL_VERSION = 2;
+
 export interface LocalPeerInfo {
   peerId: string;
   name: string;
   deviceIndex: number;
+  protocolVersion?: number;
   lastSeenMs: number;
 }
 
@@ -118,6 +121,7 @@ export interface HelloSyncPacket {
   seq: number;
   name: string;
   deviceIndex: number;
+  protocolVersion?: number;
 }
 
 export interface LeaveSyncPacket {
@@ -181,6 +185,40 @@ export interface ItemEventSyncPacket {
   y: number;
   z: number;
   heading: number;
+  authoritative?: boolean;
+}
+
+export interface ItemHitSyncPacket {
+  type: 'item:hit';
+  roomCode: string;
+  senderId: string;
+  seq: number;
+  eventId: string;
+  sourceEventId: string;
+  ownerSlot: number;
+  targetSlot: number;
+  item: ItemType;
+  x: number;
+  y: number;
+  z: number;
+}
+
+export type RacePrepareSyncPacket = Omit<RaceStartSyncPacket, 'type'> & { type: 'race:prepare' };
+
+export interface RacePreparedSyncPacket {
+  type: 'race:prepared';
+  roomCode: string;
+  senderId: string;
+  seq: number;
+  raceId: string;
+}
+
+export interface RaceStartedSyncPacket {
+  type: 'race:started';
+  roomCode: string;
+  senderId: string;
+  seq: number;
+  raceId: string;
 }
 
 export type LocalSyncPacket =
@@ -196,7 +234,11 @@ export type LocalSyncPacket =
   | RaceFinishSyncPacket
   | BattleStateSyncPacket
   | CompactKartStatePacket
-  | ItemEventSyncPacket;
+  | ItemEventSyncPacket
+  | ItemHitSyncPacket
+  | RacePrepareSyncPacket
+  | RacePreparedSyncPacket
+  | RaceStartedSyncPacket;
 
 /**
  * Contract exposed by the native Capacitor/Android/iOS shell
@@ -227,6 +269,9 @@ export interface LocalSyncSnapshot {
   clockOffsetMs: number;
   statusText: string | null;
   lastError: string | null;
+  protocolReady: boolean;
+  legacyPeerCount: number;
+  supportsAuthoritativeItemHits: boolean;
 }
 
 interface RawAndroidNearbyBridge {
@@ -265,6 +310,10 @@ const VALID_PACKET_TYPES = new Set<LocalSyncPacket['type']>([
   'battle:state',
   'kart:state',
   'item:event',
+  'item:hit',
+  'race:prepare',
+  'race:prepared',
+  'race:started',
 ]);
 
 function isFiniteNumber(v: unknown): v is number {
@@ -352,7 +401,14 @@ export function parseSyncPacket(raw: string, expectedRoomCode?: string): LocalSy
 
   switch (obj.type) {
     case 'peer:hello':
-      if (!isSafeString(obj.name, 24) || !isFiniteNumber(obj.deviceIndex)) return null;
+      if (
+        !isSafeString(obj.name, 24) ||
+        !isFiniteNumber(obj.deviceIndex) ||
+        ('protocolVersion' in obj &&
+          (!isFiniteNumber(obj.protocolVersion) || !Number.isInteger(obj.protocolVersion)))
+      ) {
+        return null;
+      }
       return obj as unknown as HelloSyncPacket;
     case 'peer:leave':
       return obj as unknown as LeaveSyncPacket;
@@ -397,13 +453,30 @@ export function parseSyncPacket(raw: string, expectedRoomCode?: string): LocalSy
         !isFiniteNumber(obj.x) ||
         !isFiniteNumber(obj.y) ||
         !isFiniteNumber(obj.z) ||
-        !isFiniteNumber(obj.heading)
+        !isFiniteNumber(obj.heading) ||
+        ('authoritative' in obj && typeof obj.authoritative !== 'boolean')
       ) {
         return null;
       }
       return obj as unknown as ItemEventSyncPacket;
-    case 'race:start':
+    case 'item:hit':
       if (
+        !isSafeString(obj.eventId, 96) ||
+        !isSafeString(obj.sourceEventId, 48) ||
+        !isFiniteNumber(obj.ownerSlot) ||
+        !isFiniteNumber(obj.targetSlot) ||
+        !isSafeString(obj.item, 24) ||
+        !isFiniteNumber(obj.x) ||
+        !isFiniteNumber(obj.y) ||
+        !isFiniteNumber(obj.z)
+      ) {
+        return null;
+      }
+      return obj as unknown as ItemHitSyncPacket;
+    case 'race:start':
+    case 'race:prepare':
+      if (
+        (obj.type === 'race:prepare' && !isSafeString(obj.raceId, 96)) ||
         !isSafeString(obj.circuitId, 32) ||
         !isSafeString(obj.mode, 24) ||
         !isSafeString(obj.engineClass, 16) ||
@@ -412,7 +485,11 @@ export function parseSyncPacket(raw: string, expectedRoomCode?: string): LocalSy
       ) {
         return null;
       }
-      return obj as unknown as RaceStartSyncPacket;
+      return obj as unknown as RaceStartSyncPacket | RacePrepareSyncPacket;
+    case 'race:prepared':
+    case 'race:started':
+      if (!isSafeString(obj.raceId, 96)) return null;
+      return obj as unknown as RacePreparedSyncPacket | RaceStartedSyncPacket;
     case 'race:finish':
       if (!isFiniteNumber(obj.playerSlot) || !isFiniteNumber(obj.finishTimeSec)) {
         return null;
@@ -477,6 +554,7 @@ export class LocalPeerSessionState {
         peerId: packet.senderId,
         name: packet.name,
         deviceIndex: packet.deviceIndex,
+        protocolVersion: packet.protocolVersion ?? 1,
         lastSeenMs: nowMs,
       });
       return { accepted: true, duplicateEvent: false };
@@ -498,11 +576,24 @@ export class LocalPeerSessionState {
       }
     }
 
-    if (packet.type === 'race:start' && packet.raceId) {
-      if (this.seenRaceIds.has(packet.raceId)) {
+    if (packet.type === 'item:hit') {
+      if (this.seenEvents.has(packet.eventId)) {
         return { accepted: false, duplicateEvent: true };
       }
-      this.seenRaceIds.add(packet.raceId);
+      this.seenEvents.add(packet.eventId);
+      if (this.seenEvents.size > 256) {
+        const oldest = this.seenEvents.values().next().value;
+        if (oldest) this.seenEvents.delete(oldest);
+      }
+    }
+
+    if (packet.type === 'race:start') {
+      const raceId =
+        packet.raceId ?? `${packet.senderId}_${packet.circuitId}_${packet.startAtEpochMs}`;
+      if (this.seenRaceIds.has(raceId)) {
+        return { accepted: false, duplicateEvent: true };
+      }
+      this.seenRaceIds.add(raceId);
       if (this.seenRaceIds.size > 32) {
         const oldest = this.seenRaceIds.values().next().value;
         if (oldest) this.seenRaceIds.delete(oldest);
@@ -535,6 +626,10 @@ export class LocalSyncClient {
   private readonly bridge: KartoucheNativeBridge | null;
   private readonly listeners = new Set<(packet: LocalSyncPacket) => void>();
   private readonly stateListeners = new Set<(snap: LocalSyncSnapshot) => void>();
+  private readonly compatiblePeerIds = new Set<string>();
+  private readonly legacyPeerIds = new Set<string>();
+  private readonly incompatiblePeerIds = new Set<string>();
+  private readonly peerProtocolLastSeen = new Map<string, number>();
   private session: LocalPeerSessionState;
   private role: LocalSyncRole = 'idle';
   private nativeProtocol: KartoucheNativeBridge['transport'] | null = null;
@@ -565,6 +660,38 @@ export class LocalSyncClient {
         const parsed = parseSyncPacket(detail, this.session.roomCode);
         if (!parsed) return;
 
+        if (parsed.type === 'peer:hello') {
+          this.peerProtocolLastSeen.set(parsed.senderId, Date.now());
+          const peerVersion = parsed.protocolVersion ?? 1;
+          if (peerVersion < 1 || peerVersion > SYNC_PROTOCOL_VERSION) {
+            this.compatiblePeerIds.delete(parsed.senderId);
+            this.legacyPeerIds.delete(parsed.senderId);
+            this.incompatiblePeerIds.add(parsed.senderId);
+            this.lastError = 'Version non prise en charge : mettez Kartouche à jour sur tous les téléphones.';
+            this.emitSnapshot();
+            return;
+          }
+          this.incompatiblePeerIds.delete(parsed.senderId);
+          if (peerVersion === SYNC_PROTOCOL_VERSION) {
+            this.legacyPeerIds.delete(parsed.senderId);
+            this.compatiblePeerIds.add(parsed.senderId);
+          } else {
+            this.compatiblePeerIds.delete(parsed.senderId);
+            this.legacyPeerIds.add(parsed.senderId);
+          }
+          if (this.incompatiblePeerIds.size === 0 && this.lastError?.startsWith('Version non prise en charge')) {
+            this.lastError = null;
+          }
+        } else if (
+          parsed.type === 'peer:leave'
+            ? !this.compatiblePeerIds.has(parsed.senderId) &&
+              !this.legacyPeerIds.has(parsed.senderId) &&
+              !this.incompatiblePeerIds.has(parsed.senderId)
+            : !this.compatiblePeerIds.has(parsed.senderId) && !this.legacyPeerIds.has(parsed.senderId)
+        ) {
+          return;
+        }
+
         // Handle lightweight clock-sync ping/pong directly in client
         if (parsed.type === 'live:ping' && this.role === 'host') {
           this.send({
@@ -589,7 +716,26 @@ export class LocalSyncClient {
 
         const prevCount = this.session.getPeers().length;
         const res = this.session.applyPacket(parsed, Date.now());
+        if (parsed.type === 'race:start' && res.duplicateEvent && this.role === 'guest' && parsed.raceId) {
+          this.send({
+            type: 'race:started',
+            roomCode: this.session.roomCode,
+            senderId: this.session.localPeerId,
+            seq: this.session.nextSeq(),
+            raceId: parsed.raceId,
+          });
+          return;
+        }
         if (!res.accepted) return;
+        if (parsed.type === 'peer:leave') {
+          this.compatiblePeerIds.delete(parsed.senderId);
+          this.legacyPeerIds.delete(parsed.senderId);
+          this.incompatiblePeerIds.delete(parsed.senderId);
+          this.peerProtocolLastSeen.delete(parsed.senderId);
+          if (this.incompatiblePeerIds.size === 0 && this.lastError?.startsWith('Version non prise en charge')) {
+            this.lastError = null;
+          }
+        }
         this.listeners.forEach((fn) => fn(parsed));
         if (
           parsed.type === 'peer:hello' ||
@@ -600,11 +746,12 @@ export class LocalSyncClient {
         }
       };
       this.connectedHandler = () => {
-        this.lastError = null;
+        if (this.incompatiblePeerIds.size === 0) this.lastError = null;
         this.nativePeerCount = Math.max(
           this.nativePeerCount + 1,
           this.bridge?.getConnectedCount?.() ?? 0
         );
+        this.pruneProtocolPeers();
         if (this.role !== 'idle') {
           this.sendHello();
           if (this.role === 'guest') {
@@ -634,7 +781,13 @@ export class LocalSyncClient {
         }
         if (this.nativePeerCount === 0) {
           this.session.pruneStalePeers(Date.now() + 10000, 1);
+          this.compatiblePeerIds.clear();
+          this.legacyPeerIds.clear();
+          this.incompatiblePeerIds.clear();
+          this.peerProtocolLastSeen.clear();
+          this.lastError = null;
         }
+        this.pruneProtocolPeers();
         this.emitSnapshot();
       };
       this.peerCountHandler = (e: Event) => {
@@ -642,6 +795,7 @@ export class LocalSyncClient {
         const parsedCount = Number.parseInt(String(raw), 10);
         if (Number.isFinite(parsedCount)) {
           this.nativePeerCount = Math.max(0, parsedCount);
+          this.pruneProtocolPeers();
           this.emitSnapshot();
         }
       };
@@ -694,6 +848,7 @@ export class LocalSyncClient {
     const peers = this.session.getPeers();
     const sessionActive = Boolean(this.bridge && this.role !== 'idle');
     const connected = sessionActive && (this.nativePeerCount > 0 || peers.length > 0);
+    const expectedPeerCount = Math.max(this.nativePeerCount, peers.length);
     return {
       transport: this.bridge ? 'native-nearby' : 'offline-only',
       nativeProtocol: this.nativeProtocol,
@@ -706,12 +861,26 @@ export class LocalSyncClient {
       clockOffsetMs: this.clockOffsetMs,
       statusText: this.statusText,
       lastError: this.lastError,
+      protocolReady:
+        !connected ||
+        (this.incompatiblePeerIds.size === 0 &&
+          this.compatiblePeerIds.size + this.legacyPeerIds.size >= expectedPeerCount),
+      legacyPeerCount: this.legacyPeerIds.size,
+      supportsAuthoritativeItemHits:
+        connected &&
+        this.incompatiblePeerIds.size === 0 &&
+        this.legacyPeerIds.size === 0 &&
+        this.compatiblePeerIds.size >= expectedPeerCount,
     };
   }
 
   setRoomCode(roomCode: string): void {
     if (this.session.roomCode === roomCode) return;
     this.session = new LocalPeerSessionState(this.session.localPeerId, roomCode);
+    this.compatiblePeerIds.clear();
+    this.legacyPeerIds.clear();
+    this.incompatiblePeerIds.clear();
+    this.peerProtocolLastSeen.clear();
     this.emitSnapshot();
   }
 
@@ -737,7 +906,9 @@ export class LocalSyncClient {
       }
       const prevLen = this.session.getPeers().length;
       this.session.pruneStalePeers(Date.now(), 9500);
-      if (this.session.getPeers().length !== prevLen) {
+      const wasProtocolReady = this.getSnapshot().protocolReady;
+      this.pruneProtocolPeers();
+      if (this.session.getPeers().length !== prevLen || wasProtocolReady !== this.getSnapshot().protocolReady) {
         this.emitSnapshot();
       }
     }, 2000);
@@ -767,6 +938,10 @@ export class LocalSyncClient {
     this.lastDeviceIndex = deviceIndex;
     this.role = 'host';
     this.session = new LocalPeerSessionState(this.session.localPeerId, this.session.roomCode);
+    this.compatiblePeerIds.clear();
+    this.legacyPeerIds.clear();
+    this.incompatiblePeerIds.clear();
+    this.peerProtocolLastSeen.clear();
     await this.bridge.startHost(this.session.roomCode, this.lastDisplayName);
     this.startHeartbeat();
     this.emitSnapshot();
@@ -783,6 +958,10 @@ export class LocalSyncClient {
     this.lastDeviceIndex = deviceIndex;
     this.role = 'guest';
     this.session = new LocalPeerSessionState(this.session.localPeerId, this.session.roomCode);
+    this.compatiblePeerIds.clear();
+    this.legacyPeerIds.clear();
+    this.incompatiblePeerIds.clear();
+    this.peerProtocolLastSeen.clear();
     await this.bridge.startJoin(this.session.roomCode, this.lastDisplayName);
     this.startHeartbeat();
     this.emitSnapshot();
@@ -797,6 +976,7 @@ export class LocalSyncClient {
       seq: this.session.nextSeq(),
       name: this.lastDisplayName,
       deviceIndex: this.lastDeviceIndex,
+      protocolVersion: SYNC_PROTOCOL_VERSION,
     });
   }
 
@@ -813,6 +993,7 @@ export class LocalSyncClient {
 
   send(packet: LocalSyncPacket): boolean {
     if (!this.bridge || this.role === 'idle') return false;
+    if (packet.type !== 'peer:hello' && !this.getSnapshot().protocolReady) return false;
     if (
       packet.type === 'kart:state' &&
       !this.session.canSendState(Date.now(), 55, String(packet.playerSlot))
@@ -825,12 +1006,14 @@ export class LocalSyncClient {
 
   sendReliable(packet: LocalSyncPacket, repeats = 3, gapMs = 150): boolean {
     if (!this.bridge || this.role === 'idle') return false;
+    if (packet.type !== 'peer:hello' && !this.getSnapshot().protocolReady) return false;
     const serialized = encodeSyncPacket(packet);
     this.bridge.send(serialized);
     if (typeof window !== 'undefined') {
       for (let i = 1; i < repeats; i++) {
         const t = window.setTimeout(() => {
           if (this.bridge && this.role !== 'idle') {
+            if (packet.type !== 'peer:hello' && !this.getSnapshot().protocolReady) return;
             this.bridge.send(serialized);
           }
         }, gapMs * i);
@@ -859,6 +1042,10 @@ export class LocalSyncClient {
     this.clockOffsetMs = 0;
     this.statusText = null;
     this.lastError = null;
+    this.compatiblePeerIds.clear();
+    this.legacyPeerIds.clear();
+    this.incompatiblePeerIds.clear();
+    this.peerProtocolLastSeen.clear();
     this.session = new LocalPeerSessionState(this.session.localPeerId, this.session.roomCode);
     this.emitSnapshot();
   }
@@ -899,5 +1086,33 @@ export class LocalSyncClient {
   private emitSnapshot(): void {
     const snap = this.getSnapshot();
     this.stateListeners.forEach((fn) => fn(snap));
+  }
+
+  private pruneProtocolPeers(): void {
+    const now = Date.now();
+    for (const [peerId, lastSeenMs] of this.peerProtocolLastSeen) {
+      if (now - lastSeenMs > 10000) {
+        this.peerProtocolLastSeen.delete(peerId);
+        this.compatiblePeerIds.delete(peerId);
+        this.legacyPeerIds.delete(peerId);
+        this.incompatiblePeerIds.delete(peerId);
+      }
+    }
+    if (this.nativePeerCount > 0) {
+      const peerIds = Array.from(this.peerProtocolLastSeen.entries())
+        .sort((a, b) => a[1] - b[1])
+        .map(([peerId]) => peerId);
+      while (peerIds.length > this.nativePeerCount) {
+        const peerId = peerIds.shift();
+        if (!peerId) break;
+        this.peerProtocolLastSeen.delete(peerId);
+        this.compatiblePeerIds.delete(peerId);
+        this.legacyPeerIds.delete(peerId);
+        this.incompatiblePeerIds.delete(peerId);
+      }
+    }
+    if (this.incompatiblePeerIds.size === 0 && this.lastError?.startsWith('Version non prise en charge')) {
+      this.lastError = null;
+    }
   }
 }

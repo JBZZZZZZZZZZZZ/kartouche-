@@ -12,10 +12,14 @@ import {
 } from './catalog';
 import { buildBattleArenaScene, type BattleArenaExtras } from './battleArena';
 import { buildCompositeKartRig, type KartRig } from './kartBuilder';
-import type { CompactKartStatePacket, ItemEventSyncPacket, LocalSyncClient } from './localSync';
+import type {
+  CompactKartStatePacket,
+  ItemEventSyncPacket,
+  ItemHitSyncPacket,
+  LocalSyncClient,
+} from './localSync';
 import {
   advanceKartItemQueue,
-  areAllHumanPlayersFinished,
   BATTLE_ARENA_RADIUS,
   buildAiControlInput,
   clampKartInsideGuardrail,
@@ -23,6 +27,7 @@ import {
   evaluateMedal,
   evaluateStartBoost,
   grantItemToKart,
+  hasRaceReachedFinishThreshold,
   isRearGuardItem,
   recoverKartToTrack,
   resolveKartCollisions,
@@ -107,6 +112,8 @@ interface ActiveProjectile {
   bounceCooldown: number;
   sampleHintIdx: number;
   targetId?: number;
+  eventId?: string;
+  remoteVisualOnly?: boolean;
 }
 
 interface BananaHazard {
@@ -120,6 +127,8 @@ interface BananaHazard {
   vz?: number;
   life: number;
   sampleHintIdx?: number;
+  eventId?: string;
+  remoteVisualOnly?: boolean;
 }
 
 interface ShockwaveRing {
@@ -324,9 +333,11 @@ export class KartEngine {
   private engineClass: EngineClass = '150cc';
   private totalLaps = 3;
   private cameraMode: CameraMode = 'dynamic';
-  private phase: 'title' | 'racing' | 'paused' | 'finished' = 'title';
+  private phase: 'title' | 'prepared' | 'racing' | 'paused' | 'finished' = 'title';
 
   private countdownTimer = 0;
+  private countdownTargetAtMs: number | null = null;
+  private countdownPausedAtMs: number | null = null;
   private lastCountdownInt = 4;
   private countdownMusicStarted = false;
   private finalLapMusicPlayed = false;
@@ -650,7 +661,7 @@ export class KartEngine {
 
   loadCircuit(
     circuitId: string,
-    targetPhase: 'title' | 'racing',
+    targetPhase: 'title' | 'prepared' | 'racing',
     career: CareerSave,
     options?: {
       mode?: GameMode;
@@ -669,7 +680,7 @@ export class KartEngine {
     this.autoThrottle = career.autoThrottle;
     this.smartSteering = Boolean(career.smartSteering);
 
-    const isBattle = this.mode === 'battle' && targetPhase === 'racing';
+    const isBattle = this.mode === 'battle' && targetPhase !== 'title';
     const isMirror = Boolean(ENGINE_CLASSES[this.engineClass].mirror) && !isBattle;
 
     // Seed PRNG deterministically from roomCode so offline phones share consistent rolls
@@ -1033,6 +1044,8 @@ export class KartEngine {
     this.raceTime = 0;
     this.battleStateSyncTimer = 0;
     this.countdownTimer = targetPhase === 'racing' ? 2.99 + startDelaySec : 0;
+    this.countdownTargetAtMs = null;
+    this.countdownPausedAtMs = null;
     this.lastCountdownInt = 4;
     this.countdownMusicStarted = false;
     this.finalLapMusicPlayed = false;
@@ -1058,6 +1071,8 @@ export class KartEngine {
       } else {
         this.audio.setMusicTrack('none');
       }
+    } else {
+      this.audio.setMusicTrack('none');
     }
 
     if (!this.isSoftwareGl) {
@@ -1104,6 +1119,41 @@ export class KartEngine {
     });
   }
 
+  prepareRace(
+    circuitId: string,
+    mode: GameMode,
+    engineClass: EngineClass,
+    laps: number,
+    career: CareerSave,
+    battleVariant?: BattleVariant
+  ): void {
+    this.loadCircuit(circuitId, 'prepared', career, {
+      mode,
+      engineClass,
+      laps,
+      battleVariant,
+    });
+  }
+
+  releasePreparedRace(startDelayMs: number): boolean {
+    if (this.phase !== 'prepared') return false;
+    const startDelaySec = Math.max(0, Math.min(4000, startDelayMs)) / 1000;
+    this.phase = 'racing';
+    this.countdownTimer = 2.99 + startDelaySec;
+    this.countdownTargetAtMs = performance.now() + startDelaySec * 1000 + 2990;
+    this.countdownPausedAtMs = null;
+    this.lastCountdownInt = 4;
+    this.countdownMusicStarted = false;
+    this.updateStartLights(3);
+    if (startDelaySec <= 0.05) {
+      this.countdownMusicStarted = true;
+      this.audio.setMusicTrack('countdown', { restart: true });
+    } else {
+      this.audio.setMusicTrack('none');
+    }
+    return true;
+  }
+
   setSyncClient(client: LocalSyncClient | null): void {
     if (this.syncClient === client) return;
     if (this.syncUnsub) {
@@ -1121,6 +1171,8 @@ export class KartEngine {
       } else if (pkt.type === 'item:event') {
         if (this.localSlots.includes(pkt.playerSlot)) return;
         this.spawnRemoteItemEvent(pkt);
+      } else if (pkt.type === 'item:hit') {
+        this.applyRemoteItemHit(pkt);
       } else if (pkt.type === 'race:finish') {
         if (this.localSlots.includes(pkt.playerSlot)) return;
         const target = this.karts.find((k) => k.playerSlot === pkt.playerSlot);
@@ -1146,26 +1198,37 @@ export class KartEngine {
     });
   }
 
-  private emitItemEvent(kart: KartPhysicsState, item: ItemType, x: number, y: number, z: number, heading: number): void {
-    if (!this.syncClient || !this.syncClient.getSnapshot().connected) return;
+  private emitItemEvent(
+    kart: KartPhysicsState,
+    item: ItemType,
+    x: number,
+    y: number,
+    z: number,
+    heading: number
+  ): string | null {
+    if (!this.syncClient || !this.syncClient.getSnapshot().connected) return null;
     this.syncEventCounter += 1;
-    this.syncClient.sendReliable(
+    const eventId = `${this.syncClient.getLocalPeerId().slice(0, 20)}_${this.syncEventCounter}_${Math.random().toString(36).slice(2, 8)}`;
+    const authoritative = this.syncClient.getSnapshot().supportsAuthoritativeItemHits;
+    const sent = this.syncClient.sendReliable(
       {
         type: 'item:event',
         roomCode: this.syncClient.getRoomCode(),
         senderId: this.syncClient.getLocalPeerId(),
         seq: this.syncClient.nextSeq(),
-        eventId: `${this.syncClient.getLocalPeerId()}_${this.syncEventCounter}`,
+        eventId,
         playerSlot: kart.playerSlot,
         item,
         x: Number(x.toFixed(2)),
         y: Number(y.toFixed(2)),
         z: Number(z.toFixed(2)),
         heading: Number(heading.toFixed(3)),
+        authoritative,
       },
       2,
       110
     );
+    return sent ? eventId : null;
   }
 
   private spawnRemoteItemEvent(pkt: ItemEventSyncPacket): void {
@@ -1194,6 +1257,8 @@ export class KartEngine {
         bouncesLeft: 3,
         bounceCooldown: 0,
         sampleHintIdx,
+        eventId: pkt.eventId,
+        remoteVisualOnly: pkt.authoritative === true,
       });
     } else if (pkt.item === 'shell' || pkt.item === 'red-shell' || pkt.item === 'blue-shell' || pkt.item === 'bob-omb') {
       const kind: ProjectileKind = pkt.item === 'shell' ? 'green-shell' : pkt.item;
@@ -1232,6 +1297,8 @@ export class KartEngine {
         bounceCooldown: 0,
         sampleHintIdx,
         targetId,
+        eventId: pkt.eventId,
+        remoteVisualOnly: pkt.authoritative === true,
       });
     } else if (pkt.item === 'banana') {
       const bGroup = new THREE.Group();
@@ -1257,18 +1324,55 @@ export class KartEngine {
         y: bGroup.position.y,
         z: bGroup.position.z,
         life: 45,
+        eventId: pkt.eventId,
+        remoteVisualOnly: pkt.authoritative === true,
       });
     }
+  }
+
+  private applyRemoteItemHit(pkt: ItemHitSyncPacket): void {
+    if (this.phase !== 'racing') return;
+    const target = this.karts.find((kart) => kart.playerSlot === pkt.targetSlot);
+    if (!target) return;
+    const owner = this.karts.find((kart) => kart.playerSlot === pkt.ownerSlot);
+    const kind: ProjectileKind =
+      pkt.item === 'shell'
+        ? 'green-shell'
+        : pkt.item === 'banana'
+        ? 'green-shell'
+        : pkt.item === 'ice-flower'
+        ? 'ice-orb'
+        : pkt.item === 'red-shell' || pkt.item === 'blue-shell' || pkt.item === 'bob-omb'
+        ? pkt.item
+        : 'green-shell';
+    const label =
+      pkt.item === 'banana'
+        ? 'BANANE !'
+        : pkt.item === 'ice-flower'
+        ? 'GELÉ !'
+        : pkt.item === 'red-shell'
+        ? 'CARAPACE ROUGE !'
+        : pkt.item === 'blue-shell'
+        ? 'CARAPACE BLEUE !'
+        : pkt.item === 'bob-omb'
+        ? 'EXPLOSION !'
+        : 'CARAPACE !';
+    this.applyProjectileHit(target, owner?.id ?? -1, kind, label, this.mode === 'battle', true);
   }
 
   setPaused(paused: boolean): void {
     if (paused && this.phase === 'racing') {
       this.phase = 'paused';
+      if (this.countdownTargetAtMs !== null) this.countdownPausedAtMs = performance.now();
       this.audio.silenceLoops();
       this.audio.setMusicPaused(true);
       this.keysHeld.clear();
     } else if (!paused && this.phase === 'paused') {
       this.phase = 'racing';
+      if (this.countdownTargetAtMs !== null && this.countdownPausedAtMs !== null) {
+        this.countdownTargetAtMs += performance.now() - this.countdownPausedAtMs;
+        this.countdownPausedAtMs = null;
+      }
       this.audio.setMusicPaused(false);
       this.lastFrameMs = performance.now();
     }
@@ -1595,7 +1699,14 @@ export class KartEngine {
       });
       if (kart.iceCharges <= 0) advanceKartItemQueue(kart);
       if (kart.isHuman) {
-        this.emitItemEvent(kart, 'ice-flower', orbGroup.position.x, orbGroup.position.y, orbGroup.position.z, launchHeading);
+        this.greenShells[this.greenShells.length - 1].eventId = this.emitItemEvent(
+          kart,
+          'ice-flower',
+          orbGroup.position.x,
+          orbGroup.position.y,
+          orbGroup.position.z,
+          launchHeading
+        ) ?? undefined;
         this.audio.playIce();
         this.setEventBanner(kart.playerSlot, goBack ? 'GLACE ARRIÈRE !' : 'BOULE DE GLACE !');
       }
@@ -1797,7 +1908,14 @@ export class KartEngine {
         targetId,
       });
       if (kart.isHuman) {
-        this.emitItemEvent(kart, item, projGroup.position.x, projGroup.position.y, projGroup.position.z, launchHeading);
+        this.greenShells[this.greenShells.length - 1].eventId = this.emitItemEvent(
+          kart,
+          item,
+          projGroup.position.x,
+          projGroup.position.y,
+          projGroup.position.z,
+          launchHeading
+        ) ?? undefined;
         if (kind === 'red-shell') {
           this.audio.playRedShell();
           this.setEventBanner(kart.playerSlot, goBack ? 'ROUGE ARRIÈRE !' : 'CARAPACE ROUGE !');
@@ -1846,7 +1964,14 @@ export class KartEngine {
         life: 45,
       });
       if (kart.isHuman) {
-        this.emitItemEvent(kart, 'banana', bGroup.position.x, bGroup.position.y, bGroup.position.z, kart.heading);
+        this.bananaHazards[this.bananaHazards.length - 1].eventId = this.emitItemEvent(
+          kart,
+          'banana',
+          bGroup.position.x,
+          bGroup.position.y,
+          bGroup.position.z,
+          kart.heading
+        ) ?? undefined;
         this.audio.playBananaDrop();
         this.setEventBanner(kart.playerSlot, goForward ? 'BANANE LANCÉE !' : 'BANANE LÂCHÉE !');
       }
@@ -2000,6 +2125,11 @@ export class KartEngine {
         snapZ + _tmpSunDir.z * 125
       );
       sLight.target.updateMatrixWorld();
+    }
+
+    if (this.phase === 'racing' && this.countdownTargetAtMs !== null) {
+      this.countdownTimer = Math.max(0, (this.countdownTargetAtMs - now) / 1000);
+      if (this.countdownTimer <= 0) this.countdownTargetAtMs = null;
     }
 
     if (this.phase === 'title') {
@@ -2316,7 +2446,7 @@ export class KartEngine {
         }
         continue;
       }
-      if (isRemoteHuman && syncConnected) {
+      if (isRemoteHuman && syncConnected && k.finishedAt === null) {
         // Hold remote human smoothly on brief radio drop instead of hijacking them with AI
         k.speed *= Math.max(0, 1 - dt * 2.5);
         k.wheelSpin += k.speed * dt * 0.45;
@@ -2325,7 +2455,7 @@ export class KartEngine {
 
       const vIdx = this.localSlots.indexOf(k.playerSlot);
       let inp: ControlInput;
-      if (k.isHuman) {
+      if (k.isHuman && k.finishedAt === null) {
         inp = this.readHumanInput(vIdx >= 0 ? vIdx : 0);
       } else if (isBattle) {
         // Smart Battle Arena AI: pursue Shine/boxes/coins/opponents, bounce away from perimeter
@@ -2802,8 +2932,12 @@ export class KartEngine {
       const finishedHumanSlots = new Set(
         this.karts.filter((kart) => kart.finishedAt !== null).map((kart) => kart.playerSlot)
       );
-      const allHumansDone = areAllHumanPlayersFinished(requiredHumanSlots, finishedHumanSlots);
-      if (allHumansDone) {
+      const raceFinished = hasRaceReachedFinishThreshold(
+        requiredHumanSlots,
+        finishedHumanSlots,
+        syncConnected
+      );
+      if (raceFinished) {
         this.finishRace();
         return;
       }
@@ -2815,24 +2949,25 @@ export class KartEngine {
     ownerId: number,
     kind: ProjectileKind,
     label: string,
-    isBattle: boolean
-  ): void {
+    isBattle: boolean,
+    authoritative = false
+  ): boolean {
     // Automatic rear-guard parry (Mario Kart World style!)
-    if (isRearGuardItem(target.item)) {
+    if (!authoritative && isRearGuardItem(target.item)) {
       advanceKartItemQueue(target);
       if (target.isHuman) {
         this.audio.playParry();
         this.setEventBanner(target.playerSlot, 'BLOQUÉ !');
       }
       this.burstParticles(target.x, target.y + 0.9, target.z, '#4ade80', 12, 5.5);
-      return;
+      return false;
     }
-    if (target.shieldTimer > 0 && target.starTimer <= 0 && target.bulletTimer <= 0) {
+    if (!authoritative && target.shieldTimer > 0 && target.starTimer <= 0 && target.bulletTimer <= 0) {
       target.shieldTimer = 0;
-      return;
+      return false;
     }
-    if (target.starTimer > 0 || target.bulletTimer > 0 || target.invulnTimer > 0) {
-      return;
+    if (!authoritative && (target.starTimer > 0 || target.bulletTimer > 0 || target.invulnTimer > 0)) {
+      return false;
     }
 
     const attacker = this.karts.find((k) => k.id === ownerId);
@@ -2903,6 +3038,46 @@ export class KartEngine {
       const vIdx = this.localSlots.indexOf(target.playerSlot);
       if (vIdx >= 0) this.traumas[vIdx] = Math.max(this.traumas[vIdx], kind === 'bob-omb' || kind === 'blue-shell' ? 0.85 : 0.6);
     }
+    return true;
+  }
+
+  private applyProjectileHitAndSync(
+    target: KartPhysicsState,
+    ownerId: number,
+    kind: ProjectileKind,
+    label: string,
+    isBattle: boolean,
+    sourceEventId: string | undefined,
+    item: ItemType
+  ): void {
+    const applied = this.applyProjectileHit(target, ownerId, kind, label, isBattle);
+    const owner = this.karts.find((kart) => kart.id === ownerId);
+    if (
+      !applied ||
+      !sourceEventId ||
+      !owner ||
+      !this.syncClient?.getSnapshot().supportsAuthoritativeItemHits
+    ) {
+      return;
+    }
+    this.syncClient.sendReliable(
+      {
+        type: 'item:hit',
+        roomCode: this.syncClient.getRoomCode(),
+        senderId: this.syncClient.getLocalPeerId(),
+        seq: this.syncClient.nextSeq(),
+        eventId: `${sourceEventId}:${target.playerSlot}`,
+        sourceEventId,
+        ownerSlot: owner.playerSlot,
+        targetSlot: target.playerSlot,
+        item,
+        x: Number(target.x.toFixed(2)),
+        y: Number(target.y.toFixed(2)),
+        z: Number(target.z.toFixed(2)),
+      },
+      3,
+      120
+    );
   }
 
   private stepHazards(dt: number, isBattle: boolean): void {
@@ -2984,8 +3159,16 @@ export class KartEngine {
         this.spawnShockwave(sh.x, sh.y, sh.z, '#ff6d00', 14);
         this.spawnImpactVfx(sh.x, sh.y + 0.85, sh.z, '#ff8c1a', '#64748b', 22, 10);
         for (const k of this.karts) {
-          if (Math.hypot(k.x - sh.x, k.z - sh.z) < 12.5) {
-            this.applyProjectileHit(k, sh.ownerId, 'bob-omb', 'EXPLOSION !', isBattle);
+          if (!sh.remoteVisualOnly && Math.hypot(k.x - sh.x, k.z - sh.z) < 12.5) {
+            this.applyProjectileHitAndSync(
+              k,
+              sh.ownerId,
+              'bob-omb',
+              'EXPLOSION !',
+              isBattle,
+              sh.eventId,
+              'bob-omb'
+            );
           }
         }
       } else if (!consumed) {
@@ -3007,15 +3190,33 @@ export class KartEngine {
                 9
               );
               for (const other of this.karts) {
-                if (Math.hypot(other.x - sh.x, other.z - sh.z) < 10.5) {
-                  this.applyProjectileHit(other, sh.ownerId, sh.kind, sh.kind === 'blue-shell' ? 'CARAPACE BLEUE !' : 'EXPLOSION !', isBattle);
+                if (!sh.remoteVisualOnly && Math.hypot(other.x - sh.x, other.z - sh.z) < 10.5) {
+                  this.applyProjectileHitAndSync(
+                    other,
+                    sh.ownerId,
+                    sh.kind,
+                    sh.kind === 'blue-shell' ? 'CARAPACE BLEUE !' : 'EXPLOSION !',
+                    isBattle,
+                    sh.eventId,
+                    sh.kind === 'blue-shell' ? 'blue-shell' : 'bob-omb'
+                  );
                 }
               }
             } else {
               const pCol = sh.kind === 'ice-orb' ? '#67e8f9' : sh.kind === 'red-shell' ? '#f87171' : '#4ade80';
               this.spawnImpactVfx(sh.x, sh.y + 0.45, sh.z, pCol, '#e2e8f0', 14, 5);
               const label = sh.kind === 'ice-orb' ? 'GELÉ !' : sh.kind === 'red-shell' ? 'CARAPACE ROUGE !' : 'CARAPACE !';
-              this.applyProjectileHit(k, sh.ownerId, sh.kind, label, isBattle);
+              if (!sh.remoteVisualOnly) {
+                this.applyProjectileHitAndSync(
+                  k,
+                  sh.ownerId,
+                  sh.kind,
+                  label,
+                  isBattle,
+                  sh.eventId,
+                  sh.kind === 'ice-orb' ? 'ice-flower' : sh.kind === 'green-shell' ? 'shell' : sh.kind
+                );
+              }
             }
             break;
           }
@@ -3058,7 +3259,9 @@ export class KartEngine {
           if (k.grounded && Math.hypot(k.x - ban.x, k.z - ban.z) < 2.2) {
             consumed = true;
             this.spawnImpactVfx(ban.x, ban.y + 0.45, ban.z, '#facc15', '#fef08a', 10, 4);
-            this.applyProjectileHit(k, ban.ownerId, 'green-shell', 'BANANE !', isBattle);
+            if (!ban.remoteVisualOnly) {
+              this.applyProjectileHitAndSync(k, ban.ownerId, 'green-shell', 'BANANE !', isBattle, ban.eventId, 'banana');
+            }
             break;
           }
         }
@@ -3607,7 +3810,7 @@ export class KartEngine {
     if (this.syncClient?.getSnapshot().connected) {
       for (const ki of this.localKartIndices) {
         const lk = this.karts[ki];
-        if (!lk) continue;
+        if (!lk || lk.finishedAt === null) continue;
         this.syncClient.sendReliable(
           {
             type: 'race:finish',
@@ -3615,7 +3818,7 @@ export class KartEngine {
             senderId: this.syncClient.getLocalPeerId(),
             seq: this.syncClient.nextSeq(),
             playerSlot: lk.playerSlot,
-            finishTimeSec: Number((lk.finishedAt ?? this.raceTime).toFixed(2)),
+            finishTimeSec: Number(lk.finishedAt.toFixed(2)),
             battleScore: isBattle ? lk.battleScore : undefined,
             battleBalloons: isBattle ? lk.battleBalloons : undefined,
           },

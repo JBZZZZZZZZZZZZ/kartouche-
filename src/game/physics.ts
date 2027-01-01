@@ -41,11 +41,31 @@ export interface StepEvents {
 
 export const DRIFT_TIER_THRESHOLDS = [0, 0.52, 1.28, 2.3] as const;
 
-export function areAllHumanPlayersFinished(
+export function hasRaceReachedFinishThreshold(
   requiredSlots: readonly number[],
-  finishedSlots: ReadonlySet<number>
+  finishedSlots: ReadonlySet<number>,
+  finishAtPenultimate = true
 ): boolean {
-  return requiredSlots.length > 0 && requiredSlots.every((slot) => finishedSlots.has(slot));
+  if (requiredSlots.length === 0) return false;
+  const finishedCount = requiredSlots.filter((slot) => finishedSlots.has(slot)).length;
+  const requiredFinishers =
+    finishAtPenultimate && requiredSlots.length > 1 ? requiredSlots.length - 1 : requiredSlots.length;
+  return finishedCount >= requiredFinishers;
+}
+
+export function completeKartLap(kart: KartPhysicsState, totalLaps: number, raceTime: number): boolean {
+  if (kart.finishedAt !== null) return false;
+  const lapDuration = raceTime - kart.lapStartTime;
+  if (lapDuration > 8) {
+    kart.bestLapSec = kart.bestLapSec === null ? lapDuration : Math.min(kart.bestLapSec, lapDuration);
+  }
+  kart.lapStartTime = raceTime;
+  kart.lap += 1;
+  if (kart.lap > totalLaps) {
+    kart.finishedAt = raceTime;
+    kart.lap = totalLaps;
+  }
+  return true;
 }
 
 export function getDriftTier(chargeSec: number): 0 | 1 | 2 | 3 {
@@ -908,18 +928,8 @@ export function stepKartPhysics(
   if (q === (kart.checkpoint + 1) % 4) {
     kart.checkpoint = q;
     if (q === 0) {
-      const lapDuration = raceTime - kart.lapStartTime;
-      if (lapDuration > 8) {
-        kart.bestLapSec =
-          kart.bestLapSec === null ? lapDuration : Math.min(kart.bestLapSec, lapDuration);
-      }
-      kart.lapStartTime = raceTime;
-      kart.lap += 1;
-      events.lapCompleted = true;
-      if (kart.lap > totalLaps && kart.finishedAt === null) {
-        kart.finishedAt = raceTime;
-        events.finished = true;
-      }
+      events.lapCompleted = completeKartLap(kart, totalLaps, raceTime);
+      events.finished = events.lapCompleted && kart.finishedAt !== null;
     }
   }
 

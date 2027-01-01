@@ -33,6 +33,8 @@ interface LiveLobbyScreenProps {
   splitOrientation: SplitOrientation;
   statusText?: string | null;
   lastError?: string | null;
+  protocolReady: boolean;
+  legacyPeerCount: number;
   onUpdateMode: (mode: LiveLobbyMode) => void;
   onUpdateCup: (cupId: CupId) => void;
   onUpdateCircuit: (circuitId: string) => void;
@@ -109,6 +111,8 @@ export const LiveLobbyScreen: React.FC<LiveLobbyScreenProps> = ({
   splitOrientation,
   statusText,
   lastError,
+  protocolReady,
+  legacyPeerCount,
   onUpdateMode,
   onUpdateCup,
   onUpdateCircuit,
@@ -217,6 +221,16 @@ export const LiveLobbyScreen: React.FC<LiveLobbyScreenProps> = ({
         {lastError && (
           <div className="mx-auto mt-2 max-w-4xl rounded-lg border border-rose-400/50 bg-rose-500/15 px-3 py-1.5 text-[11px] font-semibold text-rose-200">
             {lastError}
+          </div>
+        )}
+        {!protocolReady && !lastError && (
+          <div className="mx-auto mt-2 max-w-4xl rounded-lg border border-amber-400/40 bg-amber-500/10 px-3 py-1.5 text-[11px] font-semibold text-amber-100">
+            Vérification de la version des téléphones connectés…
+          </div>
+        )}
+        {legacyPeerCount > 0 && (
+          <div className="mx-auto mt-2 max-w-4xl rounded-lg border border-amber-400/40 bg-amber-500/10 px-3 py-1.5 text-[11px] font-semibold text-amber-100">
+            Compatibilité limitée avec {legacyPeerCount} ancienne(s) version(s) : départ et impacts non garantis en direct.
           </div>
         )}
       </header>
@@ -590,8 +604,9 @@ export const LiveLobbyScreen: React.FC<LiveLobbyScreenProps> = ({
                 <button
                   type="button"
                   data-live-confirm-mode="true"
+                  disabled={!protocolReady}
                   onClick={onHostContinueToSplit}
-                  className="inline-flex min-h-[46px] w-full items-center justify-center gap-2 rounded-xl bg-amber-400 px-6 font-display text-sm font-bold text-slate-950 hover:bg-amber-300 cursor-pointer sm:w-auto"
+                  className="inline-flex min-h-[46px] w-full items-center justify-center gap-2 rounded-xl bg-amber-400 px-6 font-display text-sm font-bold text-slate-950 hover:bg-amber-300 disabled:cursor-not-allowed disabled:opacity-50 cursor-pointer sm:w-auto"
                 >
                   <span>Valider le mode</span>
                   <ChevronRight className="h-4 w-4" />
@@ -624,8 +639,9 @@ export const LiveLobbyScreen: React.FC<LiveLobbyScreenProps> = ({
                 <button
                   type="button"
                   data-live-confirm-split="true"
+                  disabled={!protocolReady}
                   onClick={() => onDeviceSplitChoice(myDevice.splitCount, !myDevice.splitConfirmed)}
-                  className={`inline-flex min-h-[46px] w-full items-center justify-center gap-2 rounded-xl px-6 font-display text-sm font-bold transition-colors cursor-pointer sm:w-auto ${
+                  className={`inline-flex min-h-[46px] w-full items-center justify-center gap-2 rounded-xl px-6 font-display text-sm font-bold transition-colors disabled:cursor-not-allowed disabled:opacity-50 cursor-pointer sm:w-auto ${
                     myDevice.splitConfirmed
                       ? 'bg-emerald-400 text-slate-950 hover:bg-emerald-300'
                       : 'bg-cyan-400 text-slate-950 hover:bg-cyan-300'

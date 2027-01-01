@@ -293,9 +293,6 @@ export const CIRCUITS: CircuitDef[] = [
       cannons: [
         { id: 'cy-c1', startT: 0.72, endT: 0.82, lateralOffset: 0, radius: 4.2, arcHeight: 19, durationSec: 1.45, exitMode: 'glide', exitSpeed: 48, colorHex: '#f59e0b' },
       ],
-      trackChunks: [
-        { id: 'cy-ch1', startT: 0.41, endT: 0.47, side: 'left', warnAtLap: 2, collapseAtLap: 3, colorHex: '#d97706' },
-      ],
     },
     platinumTimeSec: 170,
     goldTimeSec: 192,
@@ -538,9 +535,6 @@ export const CIRCUITS: CircuitDef[] = [
       spheres: [
         { id: 'al-sp1', t: 0.58, mode: 'bounce', radius: 2.2, speed: 3.1, lateralSpan: 8.5, phaseOffset: 0.2, knockback: 14, colorHex: '#e0f2fe' },
         { id: 'al-sp2', t: 0.64, mode: 'sweep', radius: 2.0, speed: 3.6, lateralSpan: 8.2, phaseOffset: 1.5, knockback: 13, colorHex: '#bae6fd' },
-      ],
-      trackChunks: [
-        { id: 'al-ch1', startT: 0.77, endT: 0.83, side: 'right', warnAtLap: 2, collapseAtLap: 3, colorHex: '#93c5fd' },
       ],
     },
     platinumTimeSec: 192,

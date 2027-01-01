@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { CIRCUITS, getCircuitById } from './catalog';
-import { createInitialKartState, resolveKartCollisions, recoverKartToTrack } from './physics';
+import { createInitialKartState, resolveKartCollisions } from './physics';
 import { buildTrackSamples, sampleTrackAtT } from './trackMath';
 import {
   applySanctionToKart,
@@ -9,10 +9,7 @@ import {
   computeBeatClock,
   evaluateCrusherState,
   evaluateGeyserState,
-  getSafeAiLateralTarget,
-  getTrackChunkPhase,
   initCannonLaunch,
-  isChunkActiveForSafeRecovery,
   isSecretPathOpen,
   resolveVehicleModePriority,
   stepCannonFlight,
@@ -100,25 +97,8 @@ test('antigrav kart-to-kart collisions grant Spin-Boost turbo instead of slowing
   assert.ok(a.speed >= 35 && b.speed >= 35, 'Neither kart should slow down');
 });
 
-test('trackChunk lifecycle routes AI and recovery safely away from collapsed slab', () => {
-  const { circuit, samples, kart } = makeKart('canyon', 0.44);
-  const chunk = circuit.modules!.trackChunks![0];
-
-  assert.equal(getTrackChunkPhase(chunk, 1), 'intact');
-  assert.equal(getTrackChunkPhase(chunk, 2), 'warning');
-  assert.equal(getTrackChunkPhase(chunk, 3), 'collapsed');
-
-  assert.equal(isChunkActiveForSafeRecovery(circuit, 0.44, -4.0, 1), true);
-  assert.equal(isChunkActiveForSafeRecovery(circuit, 0.44, -4.0, 3), false);
-
-  const safeLane = getSafeAiLateralTarget(circuit, 0.44, -5.0, 3);
-  assert.ok(safeLane > 0, `AI must steer to intact right side when left collapses, got ${safeLane}`);
-
-  kart.x = sampleTrackAtT(samples, 0.44).x - sampleTrackAtT(samples, 0.44).rx * 4.0;
-  kart.z = sampleTrackAtT(samples, 0.44).z - sampleTrackAtT(samples, 0.44).rz * 4.0;
-  recoverKartToTrack(kart, samples, circuit, 3);
-  assert.equal(kart.fallen, false);
-  assert.ok(isChunkActiveForSafeRecovery(circuit, kart.trackT, 0, 3));
+test('race circuits no longer configure collapsing track chunks', () => {
+  assert.ok(CIRCUITS.every((circuit) => !circuit.modules?.trackChunks?.length));
 });
 
 test('bi-mode geyser, crusher squish, post-sanction i-frames, beatClock, and secretPath gating', () => {

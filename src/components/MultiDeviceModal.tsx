@@ -214,6 +214,16 @@ export const MultiDeviceModal: React.FC<MultiDeviceModalProps> = ({
                   {syncSnap.lastError}
                 </div>
               )}
+              {syncSnap.connected && !syncSnap.protocolReady && !syncSnap.lastError && (
+                <div className="rounded-xl border border-amber-400/40 bg-amber-500/10 px-3.5 py-2.5 text-xs font-semibold text-amber-100">
+                  Vérification de la version des téléphones connectés…
+                </div>
+              )}
+              {syncSnap.legacyPeerCount > 0 && (
+                <div className="rounded-xl border border-amber-400/40 bg-amber-500/10 px-3.5 py-2.5 text-xs font-semibold text-amber-100">
+                  Compatibilité limitée avec une ancienne version : synchronisation avancée indisponible.
+                </div>
+              )}
 
               <p className="text-[11px] leading-relaxed text-slate-400">
                 1. Activez le Bluetooth sur les 2 ou 3 téléphones (et la Localisation sur Android 12).
