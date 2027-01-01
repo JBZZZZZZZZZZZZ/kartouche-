@@ -13,6 +13,7 @@ import {
   getCircuitDropZones,
   getCircuitReliefHeight,
   getCircuitGroundY,
+  getTrackBankAngle,
   getTrackSurfaceHeight,
   sampleTrackAtT,
 } from './trackMath';
@@ -135,6 +136,21 @@ test('all circuits receive deterministic raised bridges, rolling relief and a ju
     assert.ok(gapLength > 0.005 && gapLength < 0.007, `${circuit.id} gap length should remain bounded`);
     assert.ok(circuit.rampTs.length > 0, `${circuit.id} needs a ramp leading to its gap`);
   }
+});
+
+test('banked road surface and vehicle bank angle use the same cross-slope', () => {
+  const circuit = getCircuitById('stadium');
+  const samples = buildTrackSamples(circuit, 420);
+  const sample = samples.reduce((best, current) =>
+    Math.abs(current.bank) > Math.abs(best.bank) ? current : best
+  );
+  const angle = getTrackBankAngle(sample);
+  const leftY = getTrackSurfaceHeight(sample, -circuit.roadHalfWidth, circuit.roadHalfWidth);
+  const rightY = getTrackSurfaceHeight(sample, circuit.roadHalfWidth, circuit.roadHalfWidth);
+  const expectedDifference = 2 * Math.tan(angle) * circuit.roadHalfWidth;
+
+  assert.ok(Math.abs(angle) > 0.001, 'test sample should contain a visible road bank');
+  assert.ok(Math.abs((rightY - leftY) - expectedDifference) < 0.0001);
 });
 
 test('grounded vehicles stay flush with the banked deck near both road edges', () => {
