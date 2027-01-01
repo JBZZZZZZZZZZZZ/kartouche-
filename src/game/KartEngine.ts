@@ -3726,8 +3726,12 @@ export class KartEngine {
     } else {
       // Dynamic low-angle Mario Kart 8 Deluxe chase camera!
       const isSplit = this.localKartIndices.length >= 2;
-      const back = (this.cameraMode === 'close' ? 7.8 : this.cameraMode === 'high' ? 14.0 : 10.6) + (isSplit ? 0.8 : 0);
-      const height = (this.cameraMode === 'close' ? 3.55 : this.cameraMode === 'high' ? 9.2 : 4.4) + (isSplit ? 0.55 : 0);
+      // Portrait phones need a closer chase camera: the same world-space distance
+      // makes the kart occupy too few pixels on a tall, narrow viewport.
+      const isPortrait = cam.aspect < 0.8;
+      const mobileScale = isPortrait ? 0.82 : 1;
+      const back = ((this.cameraMode === 'close' ? 7.8 : this.cameraMode === 'high' ? 14.0 : 10.6) + (isSplit ? 0.8 : 0)) * mobileScale;
+      const height = ((this.cameraMode === 'close' ? 3.55 : this.cameraMode === 'high' ? 9.2 : 4.4) + (isSplit ? 0.55 : 0)) * (isPortrait ? 0.9 : 1);
       const boostExtra = k.boostTimer > 0 || k.starTimer > 0 || k.bulletTimer > 0 ? 1.6 : 0;
       const camYaw = k.heading + (k.drifting ? k.driftDir * 0.15 : 0);
 
@@ -3776,14 +3780,17 @@ export class KartEngine {
     const isWarp = k.bulletTimer > 0 || k.vehicleMode === 'cannon';
     const isSuper = k.boostTimer > 0 || k.starTimer > 0;
     const isGlide = k.vehicleMode === 'glide';
+    // Keep speed sensation without the extreme zoom-out that made the kart
+    // nearly disappear on mobile during boosts and high-speed sections.
+    const portraitFovOffset = cam.aspect < 0.8 ? -3 : 0;
     const targetFov = isWarp
-      ? 94
+      ? 84 + portraitFovOffset
       : isSuper
-      ? 86
+      ? 78 + portraitFovOffset
       : isGlide
-      ? 78 + Math.min(8, Math.max(0, k.speed - 30) * 0.25)
-      : 64 + Math.min(14, Math.max(0, k.speed) * 0.34);
-    const fovRate = isWarp || isSuper ? 10.5 : 7.5;
+      ? 70 + Math.min(6, Math.max(0, k.speed - 30) * 0.18) + portraitFovOffset
+      : 58 + Math.min(10, Math.max(0, k.speed) * 0.24) + portraitFovOffset;
+    const fovRate = isWarp || isSuper ? 8.0 : 6.5;
     const nextFov = cam.fov + (targetFov - cam.fov) * (1 - Math.exp(-fovRate * dt));
     if (Math.abs(nextFov - cam.fov) > 0.05) {
       cam.fov = nextFov;
