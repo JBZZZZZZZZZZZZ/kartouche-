@@ -139,17 +139,12 @@ export function getCircuitGroundY(circuit: CircuitDef): number {
 }
 
 /**
- * A short bridge break follows one of the circuit's existing launch ramps.
- * The same deterministic gap is used by scene geometry and kart physics.
+ * Artificial bridge drop zones were removed from all circuits.
+ * Launch ramps remain as normal jump features, but the road deck is continuous.
+ * Keep this helper as the shared source for physics and rendering compatibility.
  */
-export function getCircuitDropZones(circuit: CircuitDef): [number, number][] {
-  // The Alpine mountain jump was not reliably clearing this artificial gap on mobile:
-  // keep its deck continuous while retaining its normal launch ramps.
-  if (circuit.id === 'alpine' || circuit.rampTs.length === 0) return [];
-  const phase = getCircuitReliefPhase(circuit.id);
-  const rampIndex = Math.floor(phase * circuit.rampTs.length) % circuit.rampTs.length;
-  const start = (circuit.rampTs[rampIndex] + 0.0014) % 1;
-  return [[start, (start + 0.0062) % 1]];
+export function getCircuitDropZones(_circuit: CircuitDef): [number, number][] {
+  return [];
 }
 
 export function buildTrackSamples(circuit: CircuitDef, count = 520, mirror = false): TrackSample[] {
