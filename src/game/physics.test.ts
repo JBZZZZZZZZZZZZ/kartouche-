@@ -46,6 +46,7 @@ import {
   sortKartsForBattle,
   stepKartBattlePhysics,
   stepKartPhysics,
+  updateWrongWayState,
 } from './physics';
 import {
   canUnlockKart,
@@ -103,6 +104,44 @@ test('finished racers keep their final lap count while their bot continues racin
   assert.equal(state.finishedAt, 120);
   assert.equal(completeKartLap(state, 3, 240), false);
   assert.equal(state.lap, 3);
+});
+
+test('wrong-way warning ignores launch grace and brief direction changes', () => {
+  const circuit = getCircuitById('stadium');
+  const samples = buildTrackSamples(circuit, 420);
+  const sample = samples[20];
+  const paint = getCharacterPaint('maya');
+  const kart = createInitialKartState({
+    id: 27, name: 'Wrong-way test', isHuman: true, playerSlot: 0, characterId: 'maya',
+    personality: 'line', kartId: 'falcon', paintHex: paint.hex, accentHex: paint.accentHex,
+    startSample: sample, row: 0, colOffset: 0,
+  });
+  kart.speed = 24;
+  kart.grounded = true;
+  kart.onRoad = true;
+  kart.heading = computeTrackHeading(sample);
+
+  for (let frame = 0; frame < 20; frame++) {
+    updateWrongWayState(kart, sample, frame * 0.02, 0.02, true);
+  }
+  assert.equal(kart.wrongWay, false, 'the starting phase must never trigger the warning');
+
+  kart.heading = normalizeAngleDiff(kart.heading + Math.PI);
+  for (let frame = 0; frame < 35; frame++) {
+    updateWrongWayState(kart, sample, 3 + frame * 0.02, 0.02, true);
+  }
+  assert.equal(kart.wrongWay, false, 'a brief reversed heading during a manoeuvre must be ignored');
+
+  for (let frame = 0; frame < 35; frame++) {
+    updateWrongWayState(kart, sample, 6 + frame * 0.02, 0.02, true);
+  }
+  assert.equal(kart.wrongWay, true, 'a sustained reverse heading should eventually trigger the warning');
+
+  kart.heading = computeTrackHeading(sample);
+  for (let frame = 0; frame < 20; frame++) {
+    updateWrongWayState(kart, sample, 7 + frame * 0.02, 0.02, true);
+  }
+  assert.equal(kart.wrongWay, false, 'the warning should clear after the kart faces forward again');
 });
 
 test('all 10 circuits are wider (>=23m), longer (>1900m), with valid splines and minimaps', () => {
