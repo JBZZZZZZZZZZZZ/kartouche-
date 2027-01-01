@@ -359,6 +359,10 @@ test('collisions share separation by mass and soften head-on contacts', () => {
 
   const sideHits = resolveKartCollisions([quad, moto]);
   assert.equal(sideHits.length, 1);
+  assert.ok(
+    Math.hypot(moto.x - quad.x, moto.z - quad.z) >= 2.4,
+    'a single collision pass should remove the overlap and avoid repeated impact effects'
+  );
   const quadShift = Math.abs(quad.x - qStartX);
   const motoShift = Math.abs(moto.x - mStartX);
   assert.ok(quadShift > 0.05, 'the heavier kart should still yield slightly on contact');
