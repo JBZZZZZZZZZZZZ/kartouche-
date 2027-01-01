@@ -1103,11 +1103,8 @@ export function buildAiControlInput(
   );
   const cornerDemand = Math.max(0, Math.min(1, (cornerAngle - 0.16) / 0.68));
   const baseTopSpeed = computeBaseTopSpeedFromStats(kart.stats, engineClass, kart.coins);
-  const rubberBandTopSpeed =
-    rubberBandOffset < -0.25
-      ? Math.min(baseTopSpeed * 0.9, 29 * cls.aiSkill)
-      : baseTopSpeed;
-  const cornerSpeedLimit = rubberBandTopSpeed * (1 - cornerDemand * 0.24);
+  // Corner braking is based on vehicle capability only; catch-up pacing belongs to throttle.
+  const cornerSpeedLimit = baseTopSpeed * (1 - cornerDemand * 0.24);
   const brake = cornerDemand > 0.24 && kart.speed > cornerSpeedLimit + 1.4;
   const throttle =
     !brake &&
