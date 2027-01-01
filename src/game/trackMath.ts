@@ -110,6 +110,15 @@ export function getCircuitReliefHeight(circuit: CircuitDef, t: number): number {
   );
 }
 
+/** Match the biome ground plane used by buildCircuitScene. */
+export function getCircuitGroundY(circuit: CircuitDef): number {
+  return circuit.biome === 'coast' || circuit.biome === 'beach'
+    ? -0.9
+    : circuit.biome === 'volcano'
+    ? -2.6
+    : -0.3;
+}
+
 /**
  * A short bridge break follows one of the circuit's existing launch ramps.
  * The same deterministic gap is used by scene geometry and kart physics.
@@ -130,7 +139,7 @@ export function buildTrackSamples(circuit: CircuitDef, count = 520, mirror = fal
   for (let i = 0; i < count; i++) {
     const t = i / count;
     const point = evaluateCircuitPoint(pts, t);
-    point.y += getCircuitReliefHeight(circuit, t);
+    point.y = Math.max(point.y + getCircuitReliefHeight(circuit, t), getCircuitGroundY(circuit) + 0.35);
     rawPts.push(point);
   }
 
