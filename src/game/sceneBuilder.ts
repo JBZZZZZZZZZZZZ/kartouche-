@@ -719,7 +719,7 @@ function addUniversalTracksideDecor(
   ];
   standSlots.forEach(({ t, side, len }) => {
     const s = sampleTrackAtT(samples, t);
-    const dist = circuit.roadHalfWidth + OFFROAD_RAIL_OFFSET + 7.2;
+    const dist = circuit.roadHalfWidth + OFFROAD_RAIL_OFFSET + 10.0;
     const gx = s.x + s.rx * side * dist;
     const gz = s.z + s.rz * side * dist;
     const yaw = Math.atan2(s.tx, s.tz) + (side > 0 ? -Math.PI / 2 : Math.PI / 2);
@@ -815,7 +815,7 @@ function addUniversalTracksideDecor(
   for (let i = 0; i < lampCount; i++) {
     const s = samples[Math.floor((i / lampCount) * n) % n];
     const side = i % 2 === 0 ? 1 : -1;
-    const dist = circuit.roadHalfWidth + OFFROAD_RAIL_OFFSET + 1.15;
+    const dist = circuit.roadHalfWidth + OFFROAD_RAIL_OFFSET + 2.8;
     const lx = s.x + s.rx * side * dist;
     const lz = s.z + s.rz * side * dist;
     const bankLift = Math.sin(s.bank) * circuit.roadHalfWidth * 0.45 * side;
@@ -871,7 +871,7 @@ function addUniversalTracksideDecor(
   for (let i = 0; i < flagCount; i++) {
     const s = samples[Math.floor(((i + 0.5) / flagCount) * n) % n];
     const side = i % 2 === 0 ? -1 : 1;
-    const dist = circuit.roadHalfWidth + OFFROAD_RAIL_OFFSET + 2.0;
+    const dist = circuit.roadHalfWidth + OFFROAD_RAIL_OFFSET + 3.2;
     const fx = s.x + s.rx * side * dist;
     const fz = s.z + s.rz * side * dist;
     const yaw = Math.atan2(-s.tx, -s.tz);
@@ -938,9 +938,10 @@ function populateBiomeScenery(
     shadowBlobs.push({ x, y, z, r });
   };
 
+  // Check every road sample. Skipping alternate samples misses the opposite lane on tight bends.
   const isClearOfTrack = (x: number, z: number, clearance: number) => {
     const minSq = clearance * clearance;
-    for (let k = 0; k < n; k += 2) {
+    for (let k = 0; k < n; k++) {
       const sp = samples[k];
       const dx = x - sp.x;
       const dz = z - sp.z;
@@ -949,11 +950,39 @@ function populateBiomeScenery(
     return true;
   };
 
+  // Biome props used to trust a "clear" flag but still spawned when it was false.
+  // Search outward on both sides until their full footprint clears every part of the track.
   const safeOffset = (i: number, minPad: number, extra: number) => {
-    const s = samples[i % n];
-    const side = i % 2 === 0 ? 1 : -1;
-    const effectivePad = Math.max(minPad, OFFROAD_RAIL_OFFSET + 4.8);
-    const dist = circuit.roadHalfWidth + effectivePad + (((i * 37) % 100) / 100) * extra;
+    const sourceIndex = ((i % n) + n) % n;
+    const s = samples[sourceIndex];
+    const preferredSide = i % 2 === 0 ? 1 : -1;
+    const scatter = (((i * 37) % 100) / 100) * extra;
+    const effectivePad = Math.max(minPad, OFFROAD_RAIL_OFFSET + 10.0);
+    const baseDist = circuit.roadHalfWidth + effectivePad + scatter;
+    const clearance = circuit.roadHalfWidth + OFFROAD_RAIL_OFFSET + 7.0;
+
+    for (let sideTry = 0; sideTry < 2; sideTry++) {
+      const side = sideTry === 0 ? preferredSide : -preferredSide;
+      for (let step = 0; step < 24; step++) {
+        const dist = baseDist + step * 5.0;
+        const x = s.x + s.rx * side * dist;
+        const z = s.z + s.rz * side * dist;
+        if (isClearOfTrack(x, z, clearance)) {
+          return {
+            x,
+            z,
+            y: Math.min(0, s.y - 0.5),
+            side,
+            s,
+            clear: true,
+          };
+        }
+      }
+    }
+
+    // Last-resort distant placement: keep scenery out of the racing corridor even on overlapping hairpins.
+    const side = preferredSide;
+    const dist = baseDist + 125;
     const x = s.x + s.rx * side * dist;
     const z = s.z + s.rz * side * dist;
     return {
@@ -962,7 +991,7 @@ function populateBiomeScenery(
       y: Math.min(0, s.y - 0.5),
       side,
       s,
-      clear: isClearOfTrack(x, z, circuit.roadHalfWidth + OFFROAD_RAIL_OFFSET + 4.2),
+      clear: isClearOfTrack(x, z, clearance),
     };
   };
 
