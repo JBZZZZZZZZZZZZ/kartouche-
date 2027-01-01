@@ -3770,17 +3770,10 @@ export class KartEngine {
     cam.up.set(0, flipFaceToFace ? -1 : 1, 0);
     cam.lookAt(look);
 
-    // Subtle heroic Dutch tilt (caméra inclinée) during sharp drifts & high-speed cornering!
-    const targetRoll = orbitFinish
-      ? 0
-      : k.drifting
-      ? k.driftDir * 0.088
-      : k.steerAngle * Math.min(1, k.speed / 28) * 0.036;
-    const prevRoll = this.camRoll[camIdx] ?? 0;
-    const nextRoll = prevRoll + (targetRoll - prevRoll) * (1 - Math.exp(-7.5 * dt));
-    this.camRoll[camIdx] = nextRoll;
-    // Assign an absolute roll angle. Adding the angle every frame caused cumulative camera banking.
-    cam.rotation.z = flipFaceToFace ? -nextRoll : nextRoll;
+    // Keep the game horizon upright at all times. Vehicle lean and drifting are
+    // communicated by the kart and track motion, never by rolling the camera.
+    this.camRoll[camIdx] = 0;
+    cam.rotation.z = 0;
 
     // Wide dynamic FOV surging dramatically on high speed, glide, boosts, Star Power, Cannon & Bullet Bill!
     const isWarp = k.bulletTimer > 0 || k.vehicleMode === 'cannon';
