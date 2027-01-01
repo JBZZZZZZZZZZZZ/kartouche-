@@ -2427,6 +2427,7 @@ export class KartEngine {
         k.drifting = rp.drifting;
         k.driftTier = rp.driftTier;
         k.boostTimer = rp.boosting ? Math.max(k.boostTimer, 0.15) : Math.max(0, k.boostTimer - dt);
+        k.wheelieAngle = typeof rp.wheelieAngle === 'number' ? rp.wheelieAngle : k.wheelieAngle * Math.max(0, 1 - dt * 8);
         k.starTimer = rp.starActive ? Math.max(k.starTimer, 0.2) : Math.max(0, k.starTimer - dt);
         k.bulletTimer = rp.bulletActive ? Math.max(k.bulletTimer, 0.2) : Math.max(0, k.bulletTimer - dt);
         k.freezeTimer = rp.frozen ? Math.max(k.freezeTimer, 0.2) : Math.max(0, k.freezeTimer - dt);
@@ -2843,6 +2844,7 @@ export class KartEngine {
           drifting: lk.drifting,
           driftTier: lk.driftTier,
           boosting: lk.boostTimer > 0,
+          wheelieAngle: Number(lk.wheelieAngle.toFixed(3)),
           lap: lk.lap,
           coins: lk.coins,
           battleBalloons: lk.battleBalloons,
@@ -3525,7 +3527,7 @@ export class KartEngine {
       const trickFlip = k.trickAnimTimer > 0 ? (1 - k.trickAnimTimer / 0.52) * Math.PI * 2 : 0;
       const boostSquat = k.boostTimer > 0 ? -0.055 : 0;
       const extraCornerRoll = k.visualSteer * speedRatio * (rig.category === 'moto' ? 0.16 : 0.06);
-      rig.bodyTilt.rotation.x = k.pitch + boostSquat + trickFlip;
+      rig.bodyTilt.rotation.x = k.pitch + k.wheelieAngle + boostSquat + trickFlip;
       rig.bodyTilt.rotation.z = k.roll + extraCornerRoll + k.antigravBank;
       const squishY = k.squishTimer > 0 ? 0.38 : 1.0;
       const squishXZ = k.squishTimer > 0 ? 1.24 : 1.0;
