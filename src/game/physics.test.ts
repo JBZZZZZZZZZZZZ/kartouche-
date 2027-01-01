@@ -174,6 +174,29 @@ test('motorcycles can hold a wheelie and automatically trick-boost from ramps', 
   assert.ok(stuntBike.boostTimer > 0.9);
 });
 
+test('a kart that reaches a bridge gap without enough speed falls off the track', () => {
+  const circuit = getCircuitById('stadium');
+  const samples = buildTrackSamples(circuit, 420);
+  const [gapStart, gapEnd] = getCircuitDropZones(circuit)[0];
+  const gapLength = (gapEnd - gapStart + 1) % 1;
+  const gapMidT = (gapStart + gapLength * 0.5) % 1;
+  const gapSample = sampleTrackAtT(samples, gapMidT);
+  const paint = getCharacterPaint('maya');
+  const kart = createInitialKartState({
+    id: 23, name: 'Kart sans élan', isHuman: true, playerSlot: 0, characterId: 'maya',
+    personality: 'line', kartId: 'falcon', paintHex: paint.hex, accentHex: paint.accentHex,
+    startSample: gapSample, row: 0, colOffset: 0,
+  });
+  kart.x = gapSample.x;
+  kart.y = gapSample.y;
+  kart.z = gapSample.z;
+  kart.heading = computeTrackHeading(gapSample);
+  kart.speed = 8;
+  const events = stepKartPhysics(kart, NO_INPUT, samples, circuit, '150cc', 3, 10, 1 / 60);
+  assert.equal(events.fellOffTrack, true);
+  assert.equal(kart.fallen, true);
+});
+
 test('multi-device allocation splits 4 players across 3 phones cleanly on chosen device', () => {
   const layoutDefault = allocateDevices(4, 3, [1]);
   assert.equal(layoutDefault.length, 3);
