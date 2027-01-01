@@ -388,11 +388,15 @@ export function applySanctionToKart(
 export function initCannonLaunch(
   kart: KartPhysicsState,
   cannon: CannonDef,
-  samples: TrackSample[]
+  samples: TrackSample[],
+  roadHalfWidth = 0
 ): void {
   const endS = sampleTrackAtT(samples, cannon.endT);
   const endX = endS.x + endS.rx * cannon.lateralOffset * 0.25;
-  const endY = endS.y + (cannon.exitMode === 'glide' ? 6.5 : 0.8);
+  const endDeckY = roadHalfWidth > 0
+    ? getTrackSurfaceHeight(endS, cannon.lateralOffset * 0.25, roadHalfWidth)
+    : endS.y;
+  const endY = endDeckY + (cannon.exitMode === 'glide' ? 6.5 : 0.8);
   const endZ = endS.z + endS.rz * cannon.lateralOffset * 0.25;
 
   kart.vehicleMode = 'cannon';
@@ -511,6 +515,7 @@ export function applyTrackModulesToKart(
   const bpm = circuit.beatBpm ?? 120;
   const near = sampleTrackAtT(samples, kart.trackT);
   const signedLateral = (kart.x - near.x) * near.rx + (kart.z - near.z) * near.rz;
+  const kartSurfaceY = getTrackSurfaceHeight(near, signedLateral, circuit.roadHalfWidth);
   const prevMode = kart.vehicleMode;
 
   // Decrement local module timers
@@ -574,8 +579,9 @@ export function applyTrackModulesToKart(
       const cs = sampleTrackAtT(samples, c.startT);
       const cx = cs.x + cs.rx * c.lateralOffset;
       const cz = cs.z + cs.rz * c.lateralOffset;
-      if (Math.hypot(kart.x - cx, kart.z - cz) < c.radius && Math.abs(kart.y - cs.y) < 3.4) {
-        initCannonLaunch(kart, c, samples);
+      const cannonSurfaceY = getTrackSurfaceHeight(cs, c.lateralOffset, circuit.roadHalfWidth);
+      if (Math.hypot(kart.x - cx, kart.z - cz) < c.radius && Math.abs(kart.y - cannonSurfaceY) < 3.4) {
+        initCannonLaunch(kart, c, samples, circuit.roadHalfWidth);
         events.cannonLaunch = true;
         return events;
       }
@@ -588,7 +594,8 @@ export function applyTrackModulesToKart(
       const gs = sampleTrackAtT(samples, gl.t);
       const gx = gs.x + gs.rx * gl.lateralOffset;
       const gz = gs.z + gs.rz * gl.lateralOffset;
-      if (Math.hypot(kart.x - gx, kart.z - gz) < gl.width * 0.65 && Math.abs(kart.y - gs.y) < 2.8) {
+      const glideSurfaceY = getTrackSurfaceHeight(gs, gl.lateralOffset, circuit.roadHalfWidth);
+      if (Math.hypot(kart.x - gx, kart.z - gz) < gl.width * 0.65 && Math.abs(kart.y - glideSurfaceY) < 2.8) {
         initGlideLaunch(kart, gl);
         kart.padCooldown = 0.6;
         events.glideLaunch = true;
@@ -604,7 +611,8 @@ export function applyTrackModulesToKart(
       const ps = sampleTrackAtT(samples, pad.t);
       const px = ps.x + ps.rx * pad.lateralOffset;
       const pz = ps.z + ps.rz * pad.lateralOffset;
-      if (Math.hypot(kart.x - px, kart.z - pz) < pad.radius && Math.abs(kart.y - ps.y) < 2.6) {
+      const padSurfaceY = getTrackSurfaceHeight(ps, pad.lateralOffset, circuit.roadHalfWidth);
+      if (Math.hypot(kart.x - px, kart.z - pz) < pad.radius && Math.abs(kart.y - padSurfaceY) < 2.6) {
         if (pad.kind === 'elastic') {
           kart.vy = Math.max(kart.vy, pad.impulseY);
           kart.speed = Math.max(kart.speed, pad.impulseForward);
@@ -658,7 +666,7 @@ export function applyTrackModulesToKart(
       if (
         getTrackChunkPhase(ch, leaderLap) === 'collapsed' &&
         isPointInChunk(ch, kart.trackT, signedLateral, circuit.roadHalfWidth) &&
-        kart.y <= near.y + 1.2
+        kart.y <= kartSurfaceY + 1.2
       ) {
         kart.vy = -8.5;
         kart.grounded = false;
@@ -733,7 +741,8 @@ export function applyTrackModulesToKart(
       const gs = sampleTrackAtT(samples, g.t);
       const gx = gs.x + gs.rx * g.lateralOffset;
       const gz = gs.z + gs.rz * g.lateralOffset;
-      if (Math.hypot(kart.x - gx, kart.z - gz) < g.radius + 1.0 && Math.abs(kart.y - gs.y) < 10.0) {
+      const geyserSurfaceY = getTrackSurfaceHeight(gs, g.lateralOffset, circuit.roadHalfWidth);
+      if (Math.hypot(kart.x - gx, kart.z - gz) < g.radius + 1.0 && Math.abs(kart.y - geyserSurfaceY) < 10.0) {
         if (g.profile === 'propulsive') {
           kart.vy = Math.max(kart.vy, g.liftStrength * state.intensity);
           kart.grounded = false;
@@ -760,7 +769,8 @@ export function applyTrackModulesToKart(
       const cz = cs.z + cs.rz * cr.lateralOffset;
       const dist = Math.hypot(kart.x - cx, kart.z - cz);
       const hitR = state.shockwaveActive && cr.shockwaveRadius ? cr.shockwaveRadius : cr.radius + 0.9;
-      if (dist < hitR && Math.abs(kart.y - cs.y) < 3.6 && state.heightNorm < 0.35) {
+      const crusherSurfaceY = getTrackSurfaceHeight(cs, cr.lateralOffset, circuit.roadHalfWidth);
+      if (dist < hitR && Math.abs(kart.y - crusherSurfaceY) < 3.6 && state.heightNorm < 0.35) {
         if (applySanctionToKart(kart, cr.sanction)) {
           events.sanctionApplied = cr.sanction;
         }
