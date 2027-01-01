@@ -1,7 +1,32 @@
+export type MusicTrack = 'none' | 'menu' | 'countdown' | 'race';
+
+const MUSIC_SRC: Record<Exclude<MusicTrack, 'none'> | 'finalLap', string> = {
+  menu: '/musics/menu.mp3',
+  countdown: '/musics/start-countdown.mp3',
+  race: '/musics/race.mp3',
+  finalLap: '/musics/final-lap.mp3',
+};
+
+const MUSIC_VOL = {
+  menu: 0.34,
+  countdown: 0.48,
+  race: 0.3,
+  raceDuck: 0.08,
+  finalLap: 0.5,
+};
+
 export class KartAudio {
   private ctx: AudioContext | null = null;
   private enabled = true;
   private userUnlocked = false;
+  private musicPaused = false;
+  private appHidden = false;
+  private desiredMusic: MusicTrack = 'none';
+  private musicEls: Partial<Record<keyof typeof MUSIC_SRC, HTMLAudioElement>> = {};
+  private finalLapActive = false;
+  private finalLapTimer: number | null = null;
+  private finishMusicTimer: number | null = null;
+  private countdownFadeTimer: number | null = null;
   private engineOsc: OscillatorNode | null = null;
   private engineGain: GainNode | null = null;
   private driftOsc: OscillatorNode | null = null;
@@ -11,6 +36,9 @@ export class KartAudio {
     this.enabled = enabled;
     if (!enabled) {
       this.silenceLoops();
+      this.pauseAllMusic();
+    } else {
+      this.syncMusicPlayback(false);
     }
   }
 
@@ -32,6 +60,269 @@ export class KartAudio {
   unlock(): void {
     this.userUnlocked = true;
     this.ensureCtx();
+    this.syncMusicPlayback(false);
+  }
+
+  private getMusicEl(key: keyof typeof MUSIC_SRC): HTMLAudioElement | null {
+    if (typeof window === 'undefined' || typeof Audio === 'undefined') return null;
+    let el = this.musicEls[key];
+    if (!el) {
+      el = new Audio(MUSIC_SRC[key]);
+      el.preload = key === 'race' ? 'auto' : 'metadata';
+      el.loop = key === 'menu' || key === 'race';
+      el.volume = MUSIC_VOL[key];
+      if (key === 'finalLap') {
+        el.addEventListener('ended', () => {
+          this.onFinalLapEnded();
+        });
+      }
+      this.musicEls[key] = el;
+    }
+    return el;
+  }
+
+  private clearMusicTimers(): void {
+    if (this.finalLapTimer !== null) {
+      window.clearTimeout(this.finalLapTimer);
+      this.finalLapTimer = null;
+    }
+    if (this.finishMusicTimer !== null) {
+      window.clearTimeout(this.finishMusicTimer);
+      this.finishMusicTimer = null;
+    }
+    if (this.countdownFadeTimer !== null) {
+      window.clearInterval(this.countdownFadeTimer);
+      this.countdownFadeTimer = null;
+    }
+  }
+
+  private clearFinishTimer(): void {
+    if (this.finishMusicTimer !== null) {
+      window.clearTimeout(this.finishMusicTimer);
+      this.finishMusicTimer = null;
+    }
+  }
+
+  private pauseEl(el: HTMLAudioElement | undefined, reset = false): void {
+    if (!el) return;
+    try {
+      el.pause();
+      if (reset) el.currentTime = 0;
+    } catch {
+      // Ignore media errors
+    }
+  }
+
+  private pauseAllMusic(reset = false): void {
+    this.pauseEl(this.musicEls.menu, reset);
+    this.pauseEl(this.musicEls.countdown, reset);
+    this.pauseEl(this.musicEls.race, reset);
+    this.pauseEl(this.musicEls.finalLap, reset);
+    if (reset) {
+      this.finalLapActive = false;
+      if (this.musicEls.race) {
+        this.musicEls.race.playbackRate = 1.0;
+        this.musicEls.race.volume = MUSIC_VOL.race;
+      }
+    }
+  }
+
+  private fadeOutCountdown(): void {
+    const el = this.musicEls.countdown;
+    if (!el || el.paused) return;
+    if (this.countdownFadeTimer !== null) {
+      window.clearInterval(this.countdownFadeTimer);
+      this.countdownFadeTimer = null;
+    }
+    const startVol = el.volume;
+    const steps = 8;
+    let step = 0;
+    this.countdownFadeTimer = window.setInterval(() => {
+      step += 1;
+      const ratio = Math.max(0, 1 - step / steps);
+      el.volume = startVol * ratio;
+      if (step >= steps) {
+        if (this.countdownFadeTimer !== null) {
+          window.clearInterval(this.countdownFadeTimer);
+          this.countdownFadeTimer = null;
+        }
+        this.pauseEl(el, true);
+        el.volume = MUSIC_VOL.countdown;
+      }
+    }, 65);
+  }
+
+  private safePlay(el: HTMLAudioElement): void {
+    const p = el.play();
+    if (p && typeof p.catch === 'function') {
+      p.catch(() => {
+        // Autoplay blocked until next user gesture; unlock() will retry.
+      });
+    }
+  }
+
+  private onFinalLapEnded(): void {
+    if (this.finalLapTimer !== null) {
+      window.clearTimeout(this.finalLapTimer);
+      this.finalLapTimer = null;
+    }
+    this.finalLapActive = false;
+    const race = this.musicEls.race;
+    if (race) {
+      race.playbackRate = 1.15;
+      race.volume = MUSIC_VOL.race;
+      if (this.desiredMusic === 'race' && this.enabled && this.userUnlocked && !this.musicPaused && !this.appHidden && race.paused) {
+        this.safePlay(race);
+      }
+    }
+  }
+
+  private syncMusicPlayback(restart: boolean): void {
+    if (!this.enabled || !this.userUnlocked || this.musicPaused || this.appHidden) {
+      this.pauseAllMusic(false);
+      return;
+    }
+    if (this.desiredMusic === 'none') {
+      this.pauseAllMusic(true);
+      return;
+    }
+    if (this.desiredMusic === 'menu') {
+      this.pauseEl(this.musicEls.countdown, true);
+      this.pauseEl(this.musicEls.race, true);
+      this.pauseEl(this.musicEls.finalLap, true);
+      this.finalLapActive = false;
+      if (this.musicEls.race) {
+        this.musicEls.race.playbackRate = 1.0;
+        this.musicEls.race.volume = MUSIC_VOL.race;
+      }
+      const menu = this.getMusicEl('menu');
+      if (menu) {
+        menu.volume = MUSIC_VOL.menu;
+        if (restart) menu.currentTime = 0;
+        if (menu.paused) this.safePlay(menu);
+      }
+      return;
+    }
+    if (this.desiredMusic === 'countdown') {
+      this.pauseEl(this.musicEls.menu, true);
+      this.pauseEl(this.musicEls.race, true);
+      this.pauseEl(this.musicEls.finalLap, true);
+      this.finalLapActive = false;
+      if (this.musicEls.race) {
+        this.musicEls.race.playbackRate = 1.0;
+        this.musicEls.race.volume = MUSIC_VOL.race;
+      }
+      const cd = this.getMusicEl('countdown');
+      if (cd) {
+        if (this.countdownFadeTimer !== null) {
+          window.clearInterval(this.countdownFadeTimer);
+          this.countdownFadeTimer = null;
+        }
+        cd.volume = MUSIC_VOL.countdown;
+        if (restart) cd.currentTime = 0;
+        if (cd.paused && !cd.ended) this.safePlay(cd);
+      }
+      return;
+    }
+    if (this.desiredMusic === 'race') {
+      this.pauseEl(this.musicEls.menu, true);
+      if (restart) {
+        this.fadeOutCountdown();
+      } else {
+        this.pauseEl(this.musicEls.countdown, true);
+      }
+      const race = this.getMusicEl('race');
+      if (race) {
+        race.volume = this.finalLapActive ? MUSIC_VOL.raceDuck : MUSIC_VOL.race;
+        if (restart) {
+          race.playbackRate = 1.0;
+          race.currentTime = 0;
+          this.finalLapActive = false;
+          race.volume = MUSIC_VOL.race;
+        }
+        if (race.paused) this.safePlay(race);
+      }
+      if (this.finalLapActive) {
+        const fl = this.musicEls.finalLap;
+        if (fl && fl.paused && !fl.ended) this.safePlay(fl);
+      }
+    }
+  }
+
+  setMusicTrack(track: MusicTrack, options?: { restart?: boolean }): void {
+    this.clearFinishTimer();
+    if (track === 'menu' || track === 'countdown' || track === 'none') {
+      if (this.finalLapTimer !== null) {
+        window.clearTimeout(this.finalLapTimer);
+        this.finalLapTimer = null;
+      }
+      this.finalLapActive = false;
+    }
+    const changed = this.desiredMusic !== track;
+    this.desiredMusic = track;
+    if (track === 'race' && changed) {
+      // Preload race track smoothly before calling sync
+      this.getMusicEl('race');
+    }
+    this.syncMusicPlayback(Boolean(options?.restart) || changed);
+  }
+
+  scheduleMenuAfterFinish(delayMs = 1500): void {
+    this.clearFinishTimer();
+    this.desiredMusic = 'none';
+    this.pauseAllMusic(true);
+    this.finishMusicTimer = window.setTimeout(() => {
+      this.finishMusicTimer = null;
+      this.setMusicTrack('menu', { restart: true });
+    }, delayMs);
+  }
+
+  triggerFinalLap(): void {
+    if (this.desiredMusic !== 'race') return;
+    if (this.finalLapActive) return;
+    this.finalLapActive = true;
+    const race = this.getMusicEl('race');
+    if (race) {
+      race.volume = MUSIC_VOL.raceDuck;
+    }
+    const fl = this.getMusicEl('finalLap');
+    if (!fl || !this.enabled || !this.userUnlocked || this.musicPaused || this.appHidden) {
+      if (race) {
+        race.playbackRate = 1.15;
+        race.volume = MUSIC_VOL.race;
+      }
+      this.finalLapActive = false;
+      return;
+    }
+    fl.currentTime = 0;
+    fl.volume = MUSIC_VOL.finalLap;
+    this.safePlay(fl);
+    if (this.finalLapTimer !== null) {
+      window.clearTimeout(this.finalLapTimer);
+    }
+    this.finalLapTimer = window.setTimeout(() => {
+      this.onFinalLapEnded();
+    }, 5400);
+  }
+
+  setMusicPaused(paused: boolean): void {
+    if (this.musicPaused === paused) return;
+    this.musicPaused = paused;
+    if (paused) {
+      this.pauseAllMusic(false);
+    } else {
+      this.syncMusicPlayback(false);
+    }
+  }
+
+  setAppHidden(hidden: boolean): void {
+    if (this.appHidden === hidden) return;
+    this.appHidden = hidden;
+    if (hidden) {
+      this.pauseAllMusic(false);
+    } else {
+      this.syncMusicPlayback(false);
+    }
   }
 
   updateEngine(speedRatio: number, drifting: boolean, driftTier: number, boosting: boolean): void {
@@ -108,6 +399,11 @@ export class KartAudio {
   }
 
   playCountdown(go: boolean): void {
+    const cd = this.musicEls.countdown;
+    if (cd && !cd.paused && !cd.ended) {
+      // Real start-countdown.mp3 is playing; skip synth beep to avoid clash.
+      return;
+    }
     if (go) {
       this.tone(880, 0.38, 'triangle', 0.085, 1180);
     } else {
@@ -243,6 +539,18 @@ export class KartAudio {
     setTimeout(() => this.tone(520, 0.2, 'sawtooth', 0.045, 1100), 150);
   }
 
+  playHitConfirm(isBanana = false): void {
+    if (isBanana) {
+      // Cheeky upbeat two-note ping when someone slips on your banana!
+      this.tone(784, 0.09, 'triangle', 0.065, 1046);
+      setTimeout(() => this.tone(1175, 0.14, 'sine', 0.065, 1568), 75);
+    } else {
+      // Crisp arcade shell-hit confirmation pop
+      this.tone(660, 0.08, 'triangle', 0.07, 990);
+      setTimeout(() => this.tone(1320, 0.12, 'triangle', 0.06), 60);
+    }
+  }
+
   playParry(): void {
     this.tone(920, 0.09, 'square', 0.05, 1560);
     setTimeout(() => this.tone(640, 0.08, 'triangle', 0.045, 1020), 40);
@@ -263,6 +571,18 @@ export class KartAudio {
   }
 
   dispose(): void {
+    this.clearMusicTimers();
+    this.pauseAllMusic(true);
+    Object.values(this.musicEls).forEach((el) => {
+      if (!el) return;
+      try {
+        el.src = '';
+        el.load();
+      } catch {
+        // Ignore cleanup errors
+      }
+    });
+    this.musicEls = {};
     try {
       this.engineOsc?.stop();
       this.driftOsc?.stop();

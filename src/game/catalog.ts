@@ -284,6 +284,19 @@ export const CIRCUITS: CircuitDef[] = [
       { startT: 0.77, count: 5, lateralOffset: -3.2 },
       { startT: 0.93, count: 4, lateralOffset: 2.8 },
     ],
+    beatBpm: 118,
+    modules: {
+      geysers: [
+        { id: 'cy-g1', t: 0.28, lateralOffset: -3.5, radius: 3.1, profile: 'propulsive', periodSec: 4.6, phaseOffset: 0.4, telegraphSec: 0.9, activeSec: 1.8, cooldownSec: 0.8, liftStrength: 13.5, colorHex: '#38bdf8' },
+        { id: 'cy-g2', t: 0.56, lateralOffset: 3.2, radius: 2.9, profile: 'punitive', periodSec: 4.8, phaseOffset: 1.2, telegraphSec: 1.0, activeSec: 1.6, cooldownSec: 0.9, liftStrength: 0, colorHex: '#f97316' },
+      ],
+      cannons: [
+        { id: 'cy-c1', startT: 0.72, endT: 0.82, lateralOffset: 0, radius: 4.2, arcHeight: 19, durationSec: 1.45, exitMode: 'glide', exitSpeed: 48, colorHex: '#f59e0b' },
+      ],
+      trackChunks: [
+        { id: 'cy-ch1', startT: 0.41, endT: 0.47, side: 'left', warnAtLap: 2, collapseAtLap: 3, colorHex: '#d97706' },
+      ],
+    },
     platinumTimeSec: 170,
     goldTimeSec: 192,
     silverTimeSec: 220,
@@ -351,6 +364,19 @@ export const CIRCUITS: CircuitDef[] = [
       { startT: 0.66, count: 5, lateralOffset: -2.8 },
       { startT: 0.84, count: 5, lateralOffset: 2.8 },
     ],
+    beatBpm: 114,
+    modules: {
+      waterZones: [
+        { id: 'co-w1', startT: 0.22, endT: 0.39, gravityMult: 0.56, dragFactor: 0.09, steerMult: 0.88, speedCapMult: 0.92 },
+      ],
+      elasticPads: [
+        { id: 'co-p1', t: 0.52, lateralOffset: -2.5, radius: 3.4, kind: 'elastic', impulseY: 13.2, impulseForward: 38, colorHex: '#22d3ee' },
+        { id: 'co-p2', t: 0.57, lateralOffset: 2.5, radius: 3.4, kind: 'elastic', impulseY: 12.6, impulseForward: 40, colorHex: '#22d3ee' },
+      ],
+      secretPaths: [
+        { id: 'co-s1', startT: 0.71, endT: 0.8, side: 'right', width: 7.5, condition: 'boost', colorHex: '#67e8f9' },
+      ],
+    },
     platinumTimeSec: 175,
     goldTimeSec: 198,
     silverTimeSec: 228,
@@ -419,6 +445,24 @@ export const CIRCUITS: CircuitDef[] = [
       { startT: 0.68, count: 5, lateralOffset: -3.0 },
       { startT: 0.86, count: 5, lateralOffset: 3.0 },
     ],
+    beatBpm: 128,
+    modules: {
+      traffic: [
+        { id: 'ct-t1', mode: 'spline', speed: 0.022, count: 3, phaseOffset: 0.12, lateralOffset: 4.2, hasRampCollider: true, colorHex: '#38bdf8', direction: 1 },
+        { id: 'ct-t2', mode: 'crossing', speed: 12, count: 2, phaseOffset: 0, lateralOffset: 0, crossT: 0.44, crossSpan: 15, colorHex: '#f43f5e' },
+      ],
+      antigravZones: [
+        { id: 'ct-a1', startT: 0.55, endT: 0.74, bankAngle: 0.34, speedCapMult: 1.06 },
+      ],
+      bumpers: [
+        { id: 'ct-b1', t: 0.62, lateralOffset: -2.8, radius: 2.1, restitution: 1.25, antigravSpinBoost: true, colorHex: '#06b6d4' },
+        { id: 'ct-b2', t: 0.68, lateralOffset: 2.8, radius: 2.1, restitution: 1.25, antigravSpinBoost: true, colorHex: '#06b6d4' },
+      ],
+      conveyors: [
+        { id: 'ct-cv1', startT: 0.82, endT: 0.91, minLateral: -11, maxLateral: -0.5, forwardVel: 14, lateralVel: 0, colorHex: '#22d3ee' },
+        { id: 'ct-cv2', startT: 0.82, endT: 0.91, minLateral: 0.5, maxLateral: 11, forwardVel: -6, lateralVel: 0, colorHex: '#f43f5e' },
+      ],
+    },
     platinumTimeSec: 185,
     goldTimeSec: 210,
     silverTimeSec: 242,
@@ -486,6 +530,19 @@ export const CIRCUITS: CircuitDef[] = [
       { startT: 0.51, count: 5, lateralOffset: 2.8 },
       { startT: 0.74, count: 5, lateralOffset: -2.8 },
     ],
+    beatBpm: 110,
+    modules: {
+      glideLaunches: [
+        { id: 'al-gl1', t: 0.31, lateralOffset: 0, width: 10.5, baseLift: 4.8, minFallSpeed: 1.4, maxFallSpeed: 10.5, pitchSens: 2.1, altitudeCap: 26, forwardBoost: 42, windUp: 2.6, windLateral: 0.8 },
+      ],
+      spheres: [
+        { id: 'al-sp1', t: 0.58, mode: 'bounce', radius: 2.2, speed: 3.1, lateralSpan: 8.5, phaseOffset: 0.2, knockback: 14, colorHex: '#e0f2fe' },
+        { id: 'al-sp2', t: 0.64, mode: 'sweep', radius: 2.0, speed: 3.6, lateralSpan: 8.2, phaseOffset: 1.5, knockback: 13, colorHex: '#bae6fd' },
+      ],
+      trackChunks: [
+        { id: 'al-ch1', startT: 0.77, endT: 0.83, side: 'right', warnAtLap: 2, collapseAtLap: 3, colorHex: '#93c5fd' },
+      ],
+    },
     platinumTimeSec: 192,
     goldTimeSec: 218,
     silverTimeSec: 250,
@@ -550,6 +607,19 @@ export const CIRCUITS: CircuitDef[] = [
       { startT: 0.53, count: 5, lateralOffset: -2.8 },
       { startT: 0.77, count: 5, lateralOffset: 2.8 },
     ],
+    beatBpm: 132,
+    modules: {
+      geysers: [
+        { id: 'vl-g1', t: 0.24, lateralOffset: -3.0, radius: 3.0, profile: 'punitive', periodSec: 4.2, phaseOffset: 0.0, telegraphSec: 0.9, activeSec: 1.5, cooldownSec: 0.8, liftStrength: 0, syncToBeat: true, colorHex: '#ef4444' },
+        { id: 'vl-g2', t: 0.29, lateralOffset: 3.2, radius: 3.0, profile: 'punitive', periodSec: 4.2, phaseOffset: 1.8, telegraphSec: 0.9, activeSec: 1.5, cooldownSec: 0.8, liftStrength: 0, syncToBeat: true, colorHex: '#f97316' },
+      ],
+      crushers: [
+        { id: 'vl-cr1', t: 0.51, lateralOffset: 0, radius: 3.6, periodSec: 3.8, phaseOffset: 0.3, telegraphSec: 0.85, holdSec: 0.95, riseSec: 1.1, sanction: 'squish', syncToBeat: true, shockwaveRadius: 6.2, colorHex: '#7f1d1d' },
+      ],
+      cannons: [
+        { id: 'vl-c1', startT: 0.76, endT: 0.87, lateralOffset: 0, radius: 4.3, arcHeight: 22, durationSec: 1.5, exitMode: 'glide', exitSpeed: 50, colorHex: '#ef4444' },
+      ],
+    },
     platinumTimeSec: 170,
     goldTimeSec: 192,
     silverTimeSec: 222,
@@ -609,6 +679,20 @@ export const CIRCUITS: CircuitDef[] = [
       { startT: 0.52, count: 6, lateralOffset: -3.2 },
       { startT: 0.76, count: 6, lateralOffset: 3.5 },
     ],
+    beatBpm: 124,
+    modules: {
+      bumpers: [
+        { id: 'st-b1', t: 0.26, lateralOffset: -3.8, radius: 2.2, restitution: 1.35, moveSpan: 2.2, moveSpeed: 1.3, colorHex: '#f43f5e' },
+        { id: 'st-b2', t: 0.32, lateralOffset: 3.8, radius: 2.2, restitution: 1.35, moveSpan: 2.2, moveSpeed: 1.3, phaseOffset: 1.6, colorHex: '#fbbf24' },
+      ],
+      conveyors: [
+        { id: 'st-cv1', startT: 0.52, endT: 0.64, minLateral: -11, maxLateral: -0.5, forwardVel: 15, lateralVel: 0, colorHex: '#10b981' },
+        { id: 'st-cv2', startT: 0.52, endT: 0.64, minLateral: 0.5, maxLateral: 11, forwardVel: -8, lateralVel: 0, colorHex: '#ef4444' },
+      ],
+      reactiveTiles: [
+        { id: 'st-rt1', startT: 0.74, endT: 0.86, count: 8, bounceAmp: 6.8, colorHex: '#38bdf8' },
+      ],
+    },
     platinumTimeSec: 158,
     goldTimeSec: 178,
     silverTimeSec: 205,
@@ -673,6 +757,20 @@ export const CIRCUITS: CircuitDef[] = [
       { startT: 0.58, count: 5, lateralOffset: -3.0 },
       { startT: 0.85, count: 5, lateralOffset: 2.8 },
     ],
+    beatBpm: 116,
+    modules: {
+      elasticPads: [
+        { id: 'au-p1', t: 0.25, lateralOffset: -2.0, radius: 3.5, kind: 'elastic', impulseY: 13.8, impulseForward: 38, colorHex: '#f59e0b' },
+        { id: 'au-p2', t: 0.31, lateralOffset: 2.0, radius: 3.5, kind: 'elastic', impulseY: 13.8, impulseForward: 40, colorHex: '#fb923c' },
+      ],
+      crushers: [
+        { id: 'au-cr1', t: 0.55, lateralOffset: -3.2, radius: 3.1, periodSec: 3.6, phaseOffset: 0.0, telegraphSec: 0.8, holdSec: 0.85, riseSec: 1.0, sanction: 'squish', syncToBeat: true, colorHex: '#9a3412' },
+        { id: 'au-cr2', t: 0.60, lateralOffset: 3.2, radius: 3.1, periodSec: 3.6, phaseOffset: 1.5, telegraphSec: 0.8, holdSec: 0.85, riseSec: 1.0, sanction: 'bounce', syncToBeat: true, colorHex: '#b45309' },
+      ],
+      secretPaths: [
+        { id: 'au-s1', startT: 0.74, endT: 0.84, side: 'left', width: 7.5, condition: 'boost', colorHex: '#fcd34d' },
+      ],
+    },
     platinumTimeSec: 175,
     goldTimeSec: 198,
     silverTimeSec: 228,
@@ -733,6 +831,18 @@ export const CIRCUITS: CircuitDef[] = [
       { startT: 0.54, count: 5, lateralOffset: 3.0 },
       { startT: 0.82, count: 5, lateralOffset: -3.0 },
     ],
+    beatBpm: 120,
+    modules: {
+      conveyors: [
+        { id: 'de-cv1', startT: 0.22, endT: 0.36, minLateral: -12, maxLateral: 12, forwardVel: 2, lateralVel: 8.5, colorHex: '#fbbf24' },
+      ],
+      traffic: [
+        { id: 'de-t1', mode: 'spline', speed: 0.02, count: 3, phaseOffset: 0.4, lateralOffset: -3.5, hasRampCollider: true, colorHex: '#f59e0b', direction: 1 },
+      ],
+      spheres: [
+        { id: 'de-sp1', t: 0.69, mode: 'bounce', radius: 2.3, speed: 2.8, lateralSpan: 8.8, phaseOffset: 0.5, knockback: 14.5, colorHex: '#d97706' },
+      ],
+    },
     platinumTimeSec: 168,
     goldTimeSec: 190,
     silverTimeSec: 218,
@@ -793,6 +903,21 @@ export const CIRCUITS: CircuitDef[] = [
       { startT: 0.52, count: 5, lateralOffset: -2.8 },
       { startT: 0.79, count: 5, lateralOffset: 3.0 },
     ],
+    beatBpm: 112,
+    modules: {
+      waterZones: [
+        { id: 'be-w1', startT: 0.18, endT: 0.42, gravityMult: 0.52, dragFactor: 0.08, steerMult: 0.86, speedCapMult: 0.93 },
+      ],
+      geysers: [
+        { id: 'be-g1', t: 0.32, lateralOffset: 0, radius: 3.6, profile: 'propulsive', periodSec: 4.0, phaseOffset: 0.2, telegraphSec: 0.7, activeSec: 2.2, cooldownSec: 0.6, liftStrength: 15.0, colorHex: '#2dd4bf' },
+      ],
+      glideLaunches: [
+        { id: 'be-gl1', t: 0.58, lateralOffset: 0, width: 10.5, baseLift: 5.0, minFallSpeed: 1.5, maxFallSpeed: 9.8, pitchSens: 2.0, altitudeCap: 25, forwardBoost: 43, windUp: 3.2 },
+      ],
+      secretPaths: [
+        { id: 'be-s1', startT: 0.64, endT: 0.75, side: 'right', width: 7.5, condition: 'free', elevated: true, colorHex: '#5eead4' },
+      ],
+    },
     platinumTimeSec: 162,
     goldTimeSec: 184,
     silverTimeSec: 210,
@@ -857,6 +982,22 @@ export const CIRCUITS: CircuitDef[] = [
       { startT: 0.58, count: 5, lateralOffset: 2.8 },
       { startT: 0.85, count: 5, lateralOffset: -2.8 },
     ],
+    beatBpm: 112,
+    modules: {
+      antigravZones: [
+        { id: 'sk-a1', startT: 0.21, endT: 0.41, bankAngle: -0.32, speedCapMult: 1.07 },
+      ],
+      bumpers: [
+        { id: 'sk-b1', t: 0.29, lateralOffset: -2.4, radius: 2.0, restitution: 1.2, antigravSpinBoost: true, colorHex: '#f472b6' },
+        { id: 'sk-b2', t: 0.36, lateralOffset: 2.4, radius: 2.0, restitution: 1.2, antigravSpinBoost: true, colorHex: '#f472b6' },
+      ],
+      reactiveTiles: [
+        { id: 'sk-rt1', startT: 0.54, endT: 0.68, count: 7, bounceAmp: 6.2, colorHex: '#fda4af' },
+      ],
+      secretPaths: [
+        { id: 'sk-s1', startT: 0.74, endT: 0.85, side: 'left', width: 7.5, condition: 'open-on-lap', openAtLap: 2, colorHex: '#f9a8d4' },
+      ],
+    },
     platinumTimeSec: 175,
     goldTimeSec: 198,
     silverTimeSec: 228,

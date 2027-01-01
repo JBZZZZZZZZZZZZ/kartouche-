@@ -200,7 +200,7 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
               title={
                 apkUpdate
                   ? `Installer la mise à jour v${apkUpdate.versionName}`
-                  : 'Vérifier les mises à jour APK (Wi-Fi)'
+                  : 'Vérifier les mises à jour APK (Wi-Fi / 4G)'
               }
               className={`inline-flex h-10 min-w-[40px] items-center justify-center gap-1.5 rounded-lg border px-2.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-75 disabled:cursor-wait ${
                 apkUpdate
@@ -246,12 +246,12 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
         <div className="pointer-events-none relative z-10 mt-2 flex justify-end">
           <div
             role="status"
-            className={`max-w-[300px] rounded-lg border px-2.5 py-1.5 text-[11px] font-semibold shadow-lg backdrop-blur-sm ${
+            className={`max-w-[300px] rounded-lg border px-2.5 py-1.5 text-[11px] font-semibold shadow-lg ${
               apkStatus.status === 'ready'
                 ? 'border-emerald-400/70 bg-emerald-950/90 text-emerald-200'
                 : apkStatus.status === 'checking' || apkStatus.status === 'downloading'
                 ? 'border-amber-400/60 bg-[#0b1018]/92 text-amber-200'
-                : apkStatus.status === 'signature-mismatch' || apkStatus.status === 'no-wifi'
+                : apkStatus.status === 'signature-mismatch' || apkStatus.status === 'no-wifi' || apkStatus.status === 'no-network'
                 ? 'border-amber-400/60 bg-[#1a1308]/92 text-amber-200'
                 : apkStatus.status === 'error'
                 ? 'border-rose-400/60 bg-[#1c0c10]/92 text-rose-200'

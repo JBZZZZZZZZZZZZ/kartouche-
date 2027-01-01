@@ -129,7 +129,7 @@ export const LiveLobbyScreen: React.FC<LiveLobbyScreenProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-30 flex flex-col bg-[#060a12]/90 backdrop-blur-sm text-slate-100"
+      className="fixed inset-0 z-30 flex flex-col bg-[#060a12]/94 text-slate-100"
       role="dialog"
       aria-modal="true"
       aria-labelledby="live-lobby-title"

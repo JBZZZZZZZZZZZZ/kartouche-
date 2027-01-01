@@ -129,7 +129,7 @@ export const FinishCelebrationOverlay: React.FC<FinishCelebrationOverlayProps> =
         >
           {headline}
         </div>
-        <div className="mt-2 inline-flex flex-wrap items-center justify-center gap-3 rounded-full border border-white/20 bg-[#0b1018]/72 px-4 py-1.5 text-xs font-bold text-white backdrop-blur-sm tabular-nums sm:text-sm">
+        <div className="mt-2 inline-flex flex-wrap items-center justify-center gap-3 rounded-full border border-white/20 bg-[#0b1018]/88 px-4 py-1.5 text-xs font-bold text-white tabular-nums sm:text-sm">
           <span>
             {rank}
             {rank === 1 ? 'er' : 'e'} / {summary.entries.length}
@@ -152,7 +152,7 @@ export const FinishCelebrationOverlay: React.FC<FinishCelebrationOverlayProps> =
       <button
         type="button"
         onClick={onContinue}
-        className="pointer-events-auto mb-3 inline-flex min-h-[44px] items-center gap-1.5 rounded-full border border-white/25 bg-[#0b1018]/78 px-5 py-2 text-xs font-bold text-white backdrop-blur-sm transition-colors hover:border-amber-400 hover:text-amber-300 cursor-pointer"
+        className="pointer-events-auto mb-3 inline-flex min-h-[44px] items-center gap-1.5 rounded-full border border-white/25 bg-[#0b1018]/90 px-5 py-2 text-xs font-bold text-white transition-colors hover:border-amber-400 hover:text-amber-300 cursor-pointer"
       >
         <span>{summary.cupComplete ? 'Voir le podium' : 'Résultats'}</span>
         <ChevronRight className="h-4 w-4" />
@@ -212,7 +212,7 @@ export const ResultsModal: React.FC<ResultsModalProps> = ({
       >
         {/* Top floating trophy header */}
         <div className="text-center pt-1 sm:pt-3">
-          <div className="inline-flex items-center gap-2 rounded-full border border-amber-300/50 bg-[#0b1018]/72 px-4 py-1 text-xs font-bold tracking-wider text-amber-300 uppercase backdrop-blur-sm">
+          <div className="inline-flex items-center gap-2 rounded-full border border-amber-300/50 bg-[#0b1018]/88 px-4 py-1 text-xs font-bold tracking-wider text-amber-300 uppercase">
             <Trophy className="h-3.5 w-3.5" />
             <span>Podium · {summary.cupName}</span>
           </div>
@@ -232,7 +232,7 @@ export const ResultsModal: React.FC<ResultsModalProps> = ({
         </div>
 
         {/* Bottom compact standings card leaving full center open for 3D podium */}
-        <div className="pointer-events-auto mx-auto w-full max-w-lg rounded-2xl border border-white/15 bg-[#0b1018]/86 p-4 text-white backdrop-blur-md">
+        <div className="pointer-events-auto mx-auto w-full max-w-lg rounded-2xl border border-white/15 bg-[#0b1018]/94 p-4 text-white">
           <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-4">
             {summary.cupStandings.slice(0, 4).map((s, idx) => (
               <div
@@ -301,7 +301,7 @@ export const ResultsModal: React.FC<ResultsModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-40 flex items-center justify-center bg-[#060a12]/72 p-4 backdrop-blur-[2px]"
+      className="fixed inset-0 z-40 flex items-center justify-center bg-[#060a12]/82 p-4"
       role="dialog"
       aria-modal="true"
       aria-labelledby="results-title"

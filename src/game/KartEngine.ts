@@ -31,6 +31,16 @@ import {
   stepKartBattlePhysics,
   stepKartPhysics,
 } from './physics';
+import {
+  applyTrackModulesToKart,
+  getVehicleModeHudLabel,
+} from './trackModules';
+import {
+  buildTrackModulesVisuals,
+  disposeTrackModulesVisuals,
+  updateTrackModulesVisuals,
+  type TrackModulesVisualRig,
+} from './trackModulesVisuals';
 import { buildCircuitScene, type SceneAssets } from './sceneBuilder';
 import {
   createArcadeEnvironmentScene,
@@ -108,6 +118,7 @@ interface BananaHazard {
   vy?: number;
   vz?: number;
   life: number;
+  sampleHintIdx?: number;
 }
 
 interface ShockwaveRing {
@@ -276,6 +287,8 @@ export class KartEngine {
   private greenShells: ActiveProjectile[] = [];
   private bananaHazards: BananaHazard[] = [];
   private shockwaves: ShockwaveRing[] = [];
+  private modulesVisualRig: TrackModulesVisualRig | null = null;
+  private elapsedTrackTime = 0;
   private rng: () => number = Math.random;
 
   private particlePoints!: THREE.Points;
@@ -314,6 +327,8 @@ export class KartEngine {
 
   private countdownTimer = 0;
   private lastCountdownInt = 4;
+  private countdownMusicStarted = false;
+  private finalLapMusicPlayed = false;
   private throttlePressCountdown: (number | null)[] = [null, null, null, null];
   private raceTime = 0;
   private attractAngle = 0;
@@ -343,6 +358,10 @@ export class KartEngine {
   private accumulator = 0;
   private lastHudKey = '';
   private frameId = 0;
+  private frameCount = 0;
+  private particleColDirty = false;
+  private dustColDirty = false;
+  private localSlotsSet = new Set<number>();
   private lastFrameMs = 0;
   private disposed = false;
   private resizeObserver: ResizeObserver;
@@ -490,8 +509,9 @@ export class KartEngine {
     gravity = 9.5,
     grow = 0.35
   ): void {
-    const p = this.particles[this.particleCursor];
-    this.particleCursor = (this.particleCursor + 1) % MAX_PARTICLES;
+    const idx = this.particleCursor;
+    const p = this.particles[idx];
+    this.particleCursor = (idx + 1) % MAX_PARTICLES;
     p.active = true;
     p.x = x;
     p.y = y;
@@ -505,6 +525,47 @@ export class KartEngine {
     p.gravity = gravity;
     p.grow = grow;
     p.color.set(colorHex);
+    const col = this.particleColAttr.array as Float32Array;
+    col[idx * 3] = p.color.r;
+    col[idx * 3 + 1] = p.color.g;
+    col[idx * 3 + 2] = p.color.b;
+    this.particleColDirty = true;
+  }
+
+  private spawnParticleColor(
+    x: number,
+    y: number,
+    z: number,
+    vx: number,
+    vy: number,
+    vz: number,
+    color: THREE.Color,
+    life = 0.42,
+    size = 0.24,
+    gravity = 9.5,
+    grow = 0.35
+  ): void {
+    const idx = this.particleCursor;
+    const p = this.particles[idx];
+    this.particleCursor = (idx + 1) % MAX_PARTICLES;
+    p.active = true;
+    p.x = x;
+    p.y = y;
+    p.z = z;
+    p.vx = vx;
+    p.vy = vy;
+    p.vz = vz;
+    p.life = life;
+    p.maxLife = life;
+    p.size = size;
+    p.gravity = gravity;
+    p.grow = grow;
+    p.color.copy(color);
+    const col = this.particleColAttr.array as Float32Array;
+    col[idx * 3] = color.r;
+    col[idx * 3 + 1] = color.g;
+    col[idx * 3 + 2] = color.b;
+    this.particleColDirty = true;
   }
 
   private spawnDustParticle(
@@ -518,8 +579,9 @@ export class KartEngine {
     life = 0.58,
     size = 0.56
   ): void {
-    const p = this.dustParticles[this.dustCursor];
-    this.dustCursor = (this.dustCursor + 1) % MAX_DUST_PARTICLES;
+    const idx = this.dustCursor;
+    const p = this.dustParticles[idx];
+    this.dustCursor = (idx + 1) % MAX_DUST_PARTICLES;
     p.active = true;
     p.x = x;
     p.y = y;
@@ -531,6 +593,11 @@ export class KartEngine {
     p.maxLife = life;
     p.size = size;
     p.color.set(colorHex);
+    const dCol = this.dustColAttr.array as Float32Array;
+    dCol[idx * 3] = p.color.r;
+    dCol[idx * 3 + 1] = p.color.g;
+    dCol[idx * 3 + 2] = p.color.b;
+    this.dustColDirty = true;
   }
 
   private spawnImpactVfx(
@@ -650,6 +717,9 @@ export class KartEngine {
 
     this.scene = new THREE.Scene();
     this.scene.environment = this.envTex;
+    disposeTrackModulesVisuals(this.modulesVisualRig);
+    this.modulesVisualRig = null;
+    this.elapsedTrackTime = 0;
     if (isBattle) {
       const arena = buildBattleArenaScene(this.scene, this.renderer, this.circuit, this.battleVariant, this.isSoftwareGl);
       this.sceneAssets = arena;
@@ -660,6 +730,10 @@ export class KartEngine {
       };
     } else {
       this.sceneAssets = buildCircuitScene(this.scene, this.renderer, this.circuit, this.samples, this.isSoftwareGl);
+      this.modulesVisualRig = buildTrackModulesVisuals(this.circuit, this.samples);
+      if (this.modulesVisualRig) {
+        this.scene.add(this.modulesVisualRig.group);
+      }
     }
 
     // Dual GPU-friendly pooled particle systems:
@@ -959,6 +1033,8 @@ export class KartEngine {
     this.battleStateSyncTimer = 0;
     this.countdownTimer = targetPhase === 'racing' ? 2.99 + startDelaySec : 0;
     this.lastCountdownInt = 4;
+    this.countdownMusicStarted = false;
+    this.finalLapMusicPlayed = false;
     this.throttlePressCountdown = [null, null, null, null];
     this.hitstopTimer = 0;
     this.lapBanners = [null, null, null, null, null, null];
@@ -970,6 +1046,18 @@ export class KartEngine {
     this.touchStates = [makeEmptyTouch(), makeEmptyTouch(), makeEmptyTouch(), makeEmptyTouch()];
     this.remoteStates.clear();
     this.updateStartLights(3);
+
+    this.audio.setMusicPaused(false);
+    if (targetPhase === 'title') {
+      this.audio.setMusicTrack('menu');
+    } else if (targetPhase === 'racing') {
+      if (startDelaySec <= 0.05) {
+        this.countdownMusicStarted = true;
+        this.audio.setMusicTrack('countdown', { restart: true });
+      } else {
+        this.audio.setMusicTrack('none');
+      }
+    }
 
     if (!this.isSoftwareGl) {
       this.renderer.compile(this.scene, this.cams[0]);
@@ -1176,9 +1264,11 @@ export class KartEngine {
     if (paused && this.phase === 'racing') {
       this.phase = 'paused';
       this.audio.silenceLoops();
+      this.audio.setMusicPaused(true);
       this.keysHeld.clear();
     } else if (!paused && this.phase === 'paused') {
       this.phase = 'racing';
+      this.audio.setMusicPaused(false);
       this.lastFrameMs = performance.now();
     }
   }
@@ -1301,6 +1391,9 @@ export class KartEngine {
     this.keyJustPressed.clear();
     this.touchStates = [makeEmptyTouch(), makeEmptyTouch(), makeEmptyTouch(), makeEmptyTouch()];
     this.audio.silenceLoops();
+    if (typeof document !== 'undefined') {
+      this.audio.setAppHidden(document.hidden);
+    }
   };
 
   private readHumanInput(localIdx: number): ControlInput {
@@ -1375,6 +1468,15 @@ export class KartEngine {
         ? Math.min(1, (t.driveAnalog - 0.14) / 0.86)
         : undefined;
 
+    // Glide pitch control: joystick/key up = dive (+1 speed), down = pull up (-1 climb/distance)
+    const pitchAnalog = Math.abs(t.driveAnalog) > 0.14
+      ? Math.max(-1, Math.min(1, t.driveAnalog))
+      : throttle && !brake
+      ? 0.85
+      : brake && !throttle
+      ? -0.85
+      : 0;
+
     return {
       throttle: effThrottle,
       throttleAnalog,
@@ -1382,6 +1484,7 @@ export class KartEngine {
       left,
       right,
       steerAnalog: Math.abs(t.steerAnalog) > 0.02 ? t.steerAnalog : undefined,
+      pitchAnalog,
       drift,
       useItem: itemJustPressed,
       itemJustPressed,
@@ -1771,8 +1874,8 @@ export class KartEngine {
     this.lapBanners[slot] = { text, ttl: 2.0 };
   }
 
-  private setEventBanner(slot: number, text: string): void {
-    this.eventBanners[slot] = { text, ttl: 1.35 };
+  private setEventBanner(slot: number, text: string, ttl = 1.35): void {
+    this.eventBanners[slot] = { text, ttl };
   }
 
   private scheduleNextTick(): void {
@@ -1807,6 +1910,7 @@ export class KartEngine {
     const rawDt = (now - this.lastFrameMs) / 1000;
     this.lastFrameMs = now;
     const clampedDt = Math.min(0.05, Math.max(0.004, rawDt));
+    this.frameCount++;
 
     if (this.sceneAssets.boostPadTextures?.length) {
       for (const tex of this.sceneAssets.boostPadTextures) {
@@ -1844,7 +1948,9 @@ export class KartEngine {
         fp.obj.rotation.y += clampedDt * fp.spin;
       }
     }
-    if (this.sceneAssets.flagState) {
+    // Cadence non-critical distant decorative animations to ~30Hz to halve GPU buffer uploads
+    const updateDecorFrame = (this.frameCount & 1) === 0;
+    if (updateDecorFrame && this.sceneAssets.flagState) {
       const fs = this.sceneAssets.flagState;
       const tWave = now * 0.0048;
       for (let i = 0; i < fs.count; i++) {
@@ -1860,18 +1966,19 @@ export class KartEngine {
       const baseOp = this.circuit.biome === 'city' || this.circuit.biome === 'volcano' ? 0.72 : 0.44;
       this.sceneAssets.lampGlowMat.opacity = baseOp + Math.sin(now * 0.0028) * 0.08;
     }
-    if (this.sceneAssets.ambientParticles) {
+    if (updateDecorFrame && this.sceneAssets.ambientParticles) {
       const ap = this.sceneAssets.ambientParticles;
+      const decorDt = clampedDt * 2;
       const posAttr = ap.points.geometry.getAttribute('position') as THREE.BufferAttribute;
       const arr = posAttr.array as Float32Array;
       for (let i = 0; i < posAttr.count; i++) {
         const idx = i * 3;
-        let py = arr[idx + 1] + ap.speedY * clampedDt;
+        let py = arr[idx + 1] + ap.speedY * decorDt;
         if (py < ap.minY) py += ap.spanY;
         else if (py > ap.minY + ap.spanY) py -= ap.spanY;
-        arr[idx] += Math.sin(now * 0.001 + i) * ap.driftX * clampedDt;
+        arr[idx] += Math.sin(now * 0.001 + i) * ap.driftX * decorDt;
         arr[idx + 1] = py;
-        arr[idx + 2] += Math.cos(now * 0.0009 + i * 0.7) * ap.driftZ * clampedDt;
+        arr[idx + 2] += Math.cos(now * 0.0009 + i * 0.7) * ap.driftZ * decorDt;
       }
       posAttr.needsUpdate = true;
     }
@@ -1879,11 +1986,17 @@ export class KartEngine {
       const focusKart = this.karts[this.localKartIndices[0]] ?? this.karts[0];
       _tmpSunDir.set(...this.circuit.sunPos).normalize();
       const sLight = this.sceneAssets.sunLight;
-      sLight.target.position.set(focusKart.x, focusKart.y, focusKart.z);
+      // Snap shadow target to texel grid so road shadows stay rock-solid with zero shimmering
+      const shadowSpan = 136;
+      const texelWorld = shadowSpan / Math.max(256, sLight.shadow.mapSize.x || 1024);
+      const snapX = Math.round(focusKart.x / texelWorld) * texelWorld;
+      const snapZ = Math.round(focusKart.z / texelWorld) * texelWorld;
+      const snapY = Math.round(focusKart.y / (texelWorld * 2)) * (texelWorld * 2);
+      sLight.target.position.set(snapX, snapY, snapZ);
       sLight.position.set(
-        focusKart.x + _tmpSunDir.x * 125,
-        focusKart.y + Math.max(55, _tmpSunDir.y * 125),
-        focusKart.z + _tmpSunDir.z * 125
+        snapX + _tmpSunDir.x * 125,
+        snapY + Math.max(55, _tmpSunDir.y * 125),
+        snapZ + _tmpSunDir.z * 125
       );
       sLight.target.updateMatrixWorld();
     }
@@ -1891,13 +2004,44 @@ export class KartEngine {
     if (this.phase === 'title') {
       this.stepAttractMode(clampedDt, now);
     } else if (this.phase === 'racing') {
-      // Fixed-timestep physics accumulator for rock-solid, silky-smooth mobile feel
+      // Strict decoupling: fixed-timestep simulation only inside accumulator (no duplicate visual passes!)
       const FIXED_DT = 1 / 60;
       this.accumulator = Math.min(this.accumulator + clampedDt, FIXED_DT * 3);
       while (this.accumulator >= FIXED_DT) {
         this.stepRacing(FIXED_DT, now);
         this.accumulator -= FIXED_DT;
         this.keyJustPressed.clear();
+        if (this.phase !== 'racing') break;
+      }
+      if (this.phase === 'racing') {
+        const isBattle = this.mode === 'battle' && this.battleExtras !== null;
+        this.animatePickups(clampedDt, now);
+        this.updateShockwaves(clampedDt);
+        this.updateParticles(clampedDt);
+        if (!isBattle && this.countdownTimer <= 0 && this.hitstopTimer <= 0) {
+          const leaderLapVis = this.karts.reduce((m, r) => Math.max(m, r.lap), 1);
+          updateTrackModulesVisuals(this.modulesVisualRig, this.circuit, this.samples, this.elapsedTrackTime, leaderLapVis);
+        }
+        this.updateVisualRigs(clampedDt, now);
+        const primaryKart = this.karts[this.localKartIndices[0]] ?? this.karts[0];
+        if (primaryKart && this.countdownTimer <= 0 && this.hitstopTimer <= 0) {
+          this.audio.updateEngine(
+            primaryKart.speed / 36,
+            primaryKart.drifting,
+            primaryKart.driftTier,
+            primaryKart.boostTimer > 0 || primaryKart.starTimer > 0 || primaryKart.bulletTimer > 0
+          );
+        }
+        this.localKartIndices.forEach((ki, vIdx) => {
+          if (this.karts[ki]) {
+            this.updateCamera(this.karts[ki], this.camPos[vIdx], this.camLook[vIdx], this.cams[vIdx], this.traumas[vIdx], clampedDt, false, vIdx);
+          }
+        });
+        this.hudTimer += clampedDt;
+        if (this.hudTimer >= 0.08) {
+          this.hudTimer = 0;
+          this.pushHudSnapshot();
+        }
       }
     } else if (this.phase === 'finished') {
       this.finishTimer += clampedDt;
@@ -2037,8 +2181,6 @@ export class KartEngine {
   }
 
   private stepRacing(dt: number, now: number): void {
-    this.animatePickups(dt, now);
-    this.updateShockwaves(dt);
     for (let i = 0; i < this.traumas.length; i++) {
       this.traumas[i] = Math.max(0, this.traumas[i] - dt * 2.2);
     }
@@ -2074,6 +2216,10 @@ export class KartEngine {
         }
       });
 
+      if (!this.countdownMusicStarted && this.countdownTimer <= 3.05) {
+        this.countdownMusicStarted = true;
+        this.audio.setMusicTrack('countdown', { restart: true });
+      }
       const countInt = Math.ceil(this.countdownTimer);
       if (countInt !== this.lastCountdownInt && countInt <= 3) {
         this.lastCountdownInt = countInt;
@@ -2082,6 +2228,7 @@ export class KartEngine {
           this.audio.playCountdown(false);
         } else {
           this.audio.playCountdown(true);
+          this.audio.setMusicTrack('race', { restart: true });
           this.localKartIndices.forEach((ki, vIdx) => {
             const k = this.karts[ki];
             if (!k) return;
@@ -2107,25 +2254,11 @@ export class KartEngine {
           });
         }
       }
-      this.updateVisualRigs(dt, now);
-      this.localKartIndices.forEach((ki, vIdx) => {
-        if (this.karts[ki]) {
-          this.updateCamera(this.karts[ki], this.camPos[vIdx], this.camLook[vIdx], this.cams[vIdx], this.traumas[vIdx], dt, false, vIdx);
-        }
-      });
-      this.hudTimer += dt;
-      if (this.hudTimer >= 0.08) {
-        this.hudTimer = 0;
-        this.pushHudSnapshot();
-      }
       return;
     }
 
     if (this.hitstopTimer > 0) {
       this.hitstopTimer -= dt;
-      this.updateParticles(dt);
-      const primaryIdx = this.localKartIndices[0];
-      this.updateCamera(this.karts[primaryIdx], this.camPos[0], this.camLook[0], this.cams[0], this.traumas[0], dt, false, 0);
       return;
     }
 
@@ -2133,6 +2266,10 @@ export class KartEngine {
     if (isBattle) {
       this.battleTimeLeft = Math.max(0, this.battleTimeLeft - dt);
       if (this.shinePickupCooldown > 0) this.shinePickupCooldown = Math.max(0, this.shinePickupCooldown - dt);
+      if (!this.finalLapMusicPlayed && this.battleTimeLeft <= 30 && this.battleTimeLeft > 0) {
+        this.finalLapMusicPlayed = true;
+        this.audio.triggerFinalLap();
+      }
     }
     const primaryKart = this.karts[this.localKartIndices[0]] ?? this.karts[0];
 
@@ -2228,7 +2365,9 @@ export class KartEngine {
           this.samples,
           this.engineClass,
           k.progress - primaryKart.progress,
-          dt
+          dt,
+          this.circuit,
+          this.karts.reduce((m, r) => Math.max(m, r.lap), 1)
         );
       }
 
@@ -2273,6 +2412,47 @@ export class KartEngine {
             Math.floor(k.trackT * this.samples.length),
             this.smartSteering
           );
+
+      // Layer modular track primitives on top of base rolling physics
+      if (!isBattle && this.circuit.modules) {
+        const leaderLapNow = this.karts.reduce((m, r) => Math.max(m, r.lap), 1);
+        const modEv = applyTrackModulesToKart(k, this.circuit, this.samples, this.elapsedTrackTime, leaderLapNow, dt);
+        if (k.isHuman) {
+          if (modEv.cannonLaunch) {
+            this.audio.playBoost(3);
+            this.setEventBanner(k.playerSlot, 'CANON !');
+            this.burstParticles(k.x, k.y + 0.8, k.z, '#facc15', 14, 7.0);
+          } else if (modEv.glideLaunch || modEv.enteredMode === 'glide') {
+            this.audio.playFeather();
+            this.setEventBanner(k.playerSlot, 'VOL PLANÉ !');
+          } else if (modEv.spinBoost) {
+            this.audio.playBoost(2);
+            this.setEventBanner(k.playerSlot, 'SPIN-BOOST !');
+            this.burstParticles(k.x, k.y + 0.6, k.z, '#22d3ee', 12, 6.0);
+          } else if (modEv.elasticBounce) {
+            this.audio.playTrick();
+            this.burstParticles(k.x, k.y + 0.4, k.z, '#38bdf8', 10, 5.5);
+          } else if (modEv.bumperHit) {
+            this.audio.playImpact(modEv.bumperHit);
+            const vi = this.localSlots.indexOf(k.playerSlot);
+            if (vi >= 0) this.traumas[vi] = Math.max(this.traumas[vi], 0.36);
+          } else if (modEv.sanctionApplied === 'squish') {
+            this.audio.playStall();
+            this.setEventBanner(k.playerSlot, 'ÉCRASÉ !');
+          } else if (modEv.sanctionApplied === 'burn') {
+            this.audio.playExplosion();
+            this.setEventBanner(k.playerSlot, 'BRÛLURE !');
+          } else if (modEv.sanctionApplied === 'fall') {
+            this.audio.playFall();
+            this.setEventBanner(k.playerSlot, 'PISTE EFFONDRÉE !');
+          } else if (modEv.enteredMode === 'submerged') {
+            this.setEventBanner(k.playerSlot, 'IMMERSION !');
+          } else if (modEv.enteredMode === 'antigrav') {
+            this.audio.playMagnet();
+            this.setEventBanner(k.playerSlot, 'ANTIGRAVITÉ !');
+          }
+        }
+      }
 
       // Battle arena pillar & boost pad interactions
       if (isBattle && this.battleExtras) {
@@ -2400,13 +2580,21 @@ export class KartEngine {
 
       if (ev.lapCompleted && k.isHuman && !ev.finished) {
         this.audio.playLap();
-        this.setLapBanner(k.playerSlot, k.lap === this.totalLaps ? 'DERNIER TOUR !' : `TOUR ${k.lap}/${this.totalLaps}`);
+        const isFinalLap = k.lap === this.totalLaps;
+        if (isFinalLap && !this.finalLapMusicPlayed && this.localSlots.includes(k.playerSlot)) {
+          this.finalLapMusicPlayed = true;
+          this.audio.triggerFinalLap();
+        }
+        this.setLapBanner(k.playerSlot, isFinalLap ? 'DERNIER TOUR !' : `TOUR ${k.lap}/${this.totalLaps}`);
       }
 
       // Item boxes with double-slot grant (primary + secondary reserve!)
+      const boxRadiusSq = 2.8 * 2.8;
       for (const box of this.sceneAssets.itemBoxes) {
         if (box.respawnTimer > 0) continue;
-        if (Math.hypot(k.x - box.sample.x, k.z - box.sample.z) < 2.8 && Math.abs(k.y - box.sample.y) < 3.2) {
+        const dx = k.x - box.sample.x;
+        const dz = k.z - box.sample.z;
+        if (dx * dx + dz * dz < boxRadiusSq && Math.abs(k.y - box.sample.y) < 3.2) {
           box.respawnTimer = 4.2;
           box.mesh.visible = false;
           if (this.mode === 'time-trial') {
@@ -2434,10 +2622,12 @@ export class KartEngine {
 
       // Coins (20-coin speed bonus cap on track, uncapped in Chasse aux pièces!)
       const coinRadius = k.magnetTimer > 0 ? 11.5 : 2.35;
+      const coinRadiusSq = coinRadius * coinRadius;
       for (const coin of this.sceneAssets.coinMeshes) {
         if (coin.respawnTimer > 0) continue;
-        const d = Math.hypot(k.x - coin.sample.x, k.z - coin.sample.z);
-        if (d < coinRadius && Math.abs(k.y - coin.sample.y) < 3.2) {
+        const dx = k.x - coin.sample.x;
+        const dz = k.z - coin.sample.z;
+        if (dx * dx + dz * dz < coinRadiusSq && Math.abs(k.y - coin.sample.y) < 3.2) {
           coin.respawnTimer = isBattle ? 6.0 : 10.0;
           coin.mesh.visible = false;
           k.coins = isBattle && this.battleVariant === 'coins' ? k.coins + 1 : Math.min(MAX_RACE_COINS, k.coins + 1);
@@ -2450,8 +2640,11 @@ export class KartEngine {
     // Mass-weighted elastic kart collisions + immediate post-pack guardrail re-clamp!
     const hits = resolveKartCollisions(this.karts);
     if (!isBattle) {
+      this.elapsedTrackTime += dt;
       for (const k of this.karts) {
-        clampKartInsideGuardrail(k, this.samples, this.circuit);
+        if (!k.modeLockedByCannon && !k.secretBonusActive && k.vehicleMode !== 'glide') {
+          clampKartInsideGuardrail(k, this.samples, this.circuit);
+        }
       }
     }
     if (hits.length > 0) {
@@ -2552,7 +2745,6 @@ export class KartEngine {
     }
 
     this.stepHazards(dt, isBattle);
-    this.updateParticles(dt);
     if (isBattle) {
       sortKartsForBattle(this.karts, this.battleVariant);
       if (this.battleExtras) {
@@ -2596,21 +2788,6 @@ export class KartEngine {
       }
     }
 
-    this.updateVisualRigs(dt, now);
-    this.audio.updateEngine(
-      primaryKart.speed / 36,
-      primaryKart.drifting,
-      primaryKart.driftTier,
-      primaryKart.boostTimer > 0 || primaryKart.starTimer > 0 || primaryKart.bulletTimer > 0
-    );
-
-    // Update all local cameras
-    this.localKartIndices.forEach((ki, vIdx) => {
-      if (this.karts[ki]) {
-        this.updateCamera(this.karts[ki], this.camPos[vIdx], this.camLook[vIdx], this.cams[vIdx], this.traumas[vIdx], dt, false, vIdx);
-      }
-    });
-
     // Finish condition
     if (isBattle) {
       const aliveCount = this.karts.filter((k) => k.battleBalloons > 0).length;
@@ -2625,12 +2802,6 @@ export class KartEngine {
         this.finishRace();
         return;
       }
-    }
-
-    this.hudTimer += dt;
-    if (this.hudTimer >= 0.08) {
-      this.hudTimer = 0;
-      this.pushHudSnapshot();
     }
   }
 
@@ -2666,12 +2837,31 @@ export class KartEngine {
     }
     target.hitsTakenCount += 1;
 
+    const isBanana = label === 'BANANE !';
+    const isShell = !isBanana && (kind === 'green-shell' || kind === 'red-shell' || kind === 'blue-shell');
+
     if (kind === 'ice-orb') {
       target.freezeTimer = 2.0;
       target.activeMalusLabel = 'GELÉ !';
     } else {
       target.spinoutTimer = kind === 'blue-shell' || kind === 'bob-omb' ? 1.6 : 1.25;
-      if (kind === 'blue-shell' || kind === 'bob-omb') target.vy = Math.max(target.vy, 9.5);
+      if (kind === 'blue-shell' || kind === 'bob-omb') {
+        target.vy = Math.max(target.vy, 9.5);
+        target.grounded = false;
+      } else if (isShell) {
+        // Punchy shell-hit hop & squash feedback on victim
+        target.vy = Math.max(target.vy, 6.0);
+        target.grounded = false;
+        target.squashY = 1.28;
+      }
+    }
+
+    // Distinct visual impact effect when hitting someone with a shell!
+    if (isShell) {
+      const fxColor = kind === 'blue-shell' ? '#38bdf8' : kind === 'red-shell' ? '#fb7185' : '#4ade80';
+      const fxAccent = kind === 'blue-shell' ? '#e0f2fe' : kind === 'red-shell' ? '#fde047' : '#fef08a';
+      this.spawnShockwave(target.x, target.y + 0.55, target.z, fxColor, kind === 'blue-shell' ? 13.5 : 8.5);
+      this.spawnImpactVfx(target.x, target.y + 0.9, target.z, fxColor, fxAccent, 18, 6);
     }
 
     if (isBattle) {
@@ -2685,6 +2875,20 @@ export class KartEngine {
       } else if (this.battleVariant === 'shine' && this.shineHolderId === target.id) {
         this.shineHolderId = null;
         this.shinePickupCooldown = 1.2;
+      }
+    }
+
+    // Attacker notification & hit-confirm feedback (local human only)
+    if (attacker && attacker.id !== target.id && attacker.isHuman && this.localSlots.includes(attacker.playerSlot)) {
+      const targetName = target.name.toUpperCase();
+      if (isBanana) {
+        this.audio.playHitConfirm(true);
+        this.setEventBanner(attacker.playerSlot, `BANANE · ${targetName} !`, 2.2);
+      } else if (isShell) {
+        this.audio.playHitConfirm(false);
+        this.setEventBanner(attacker.playerSlot, `TOUCHÉ · ${targetName} !`, 1.75);
+        const aIdx = this.localSlots.indexOf(attacker.playerSlot);
+        if (aIdx >= 0) this.traumas[aIdx] = Math.max(this.traumas[aIdx], 0.18);
       }
     }
 
@@ -2827,9 +3031,12 @@ export class KartEngine {
         ban.x += (ban.vx ?? 0) * dt;
         ban.y += ban.vy * dt;
         ban.z += (ban.vz ?? 0) * dt;
-        const groundY = isBattle
-          ? 0.08
-          : (findNearestTrackSample(this.samples, ban.x, ban.z).sample.y ?? 0) + 0.08;
+        let groundY = 0.08;
+        if (!isBattle) {
+          const nearBan = findNearestTrackSample(this.samples, ban.x, ban.z, ban.sampleHintIdx);
+          ban.sampleHintIdx = nearBan.index;
+          groundY = (nearBan.sample.y ?? 0) + 0.08;
+        }
         if (ban.y <= groundY) {
           ban.y = groundY;
           ban.vx = 0;
@@ -2899,10 +3106,9 @@ export class KartEngine {
   }
 
   private updateParticles(dt: number): void {
-    // 1) Additive glow/flame/spark pool
+    // 1) Additive glow/flame/spark pool (colors uploaded only when a new particle spawns!)
     let anyAdd = false;
     const pos = this.particlePosAttr.array as Float32Array;
-    const col = this.particleColAttr.array as Float32Array;
     const sz = this.particleSizeAttr.array as Float32Array;
     const al = this.particleAlphaAttr.array as Float32Array;
     for (let i = 0; i < MAX_PARTICLES; i++) {
@@ -2924,24 +3130,23 @@ export class KartEngine {
         pos[i * 3] = p.x;
         pos[i * 3 + 1] = p.y;
         pos[i * 3 + 2] = p.z;
-        col[i * 3] = p.color.r;
-        col[i * 3 + 1] = p.color.g;
-        col[i * 3 + 2] = p.color.b;
         sz[i] = Math.max(0.06, p.size * (1 + (1 - frac) * p.grow));
         al[i] = Math.min(0.95, frac * frac * 1.15);
       }
     }
-    if (anyAdd) {
+    if (anyAdd || this.particleColDirty) {
       this.particlePosAttr.needsUpdate = true;
-      this.particleColAttr.needsUpdate = true;
       this.particleSizeAttr.needsUpdate = true;
       this.particleAlphaAttr.needsUpdate = true;
     }
+    if (this.particleColDirty) {
+      this.particleColAttr.needsUpdate = true;
+      this.particleColDirty = false;
+    }
 
-    // 2) Soft alpha-blended dust/smoke pool (expands gently and fades out smoothly)
+    // 2) Soft alpha-blended dust/smoke pool (colors uploaded only on spawn!)
     let anyDust = false;
     const dPos = this.dustPosAttr.array as Float32Array;
-    const dCol = this.dustColAttr.array as Float32Array;
     const dSz = this.dustSizeAttr.array as Float32Array;
     const dAl = this.dustAlphaAttr.array as Float32Array;
     for (let i = 0; i < MAX_DUST_PARTICLES; i++) {
@@ -2955,8 +3160,9 @@ export class KartEngine {
         dSz[i] = 0;
         dAl[i] = 0;
       } else {
-        p.vx *= 1 - Math.min(0.9, dt * 2.2);
-        p.vz *= 1 - Math.min(0.9, dt * 2.2);
+        const drag = 1 - Math.min(0.9, dt * 2.2);
+        p.vx *= drag;
+        p.vz *= drag;
         p.vy += 0.65 * dt; // soft gentle billow lift
         p.x += p.vx * dt;
         p.y += p.vy * dt;
@@ -2965,18 +3171,18 @@ export class KartEngine {
         dPos[i * 3] = p.x;
         dPos[i * 3 + 1] = p.y;
         dPos[i * 3 + 2] = p.z;
-        dCol[i * 3] = p.color.r;
-        dCol[i * 3 + 1] = p.color.g;
-        dCol[i * 3 + 2] = p.color.b;
         dSz[i] = p.size * (0.65 + (1 - frac) * 1.15);
         dAl[i] = Math.min(0.54, frac * 0.62);
       }
     }
-    if (anyDust) {
+    if (anyDust || this.dustColDirty) {
       this.dustPosAttr.needsUpdate = true;
-      this.dustColAttr.needsUpdate = true;
       this.dustSizeAttr.needsUpdate = true;
       this.dustAlphaAttr.needsUpdate = true;
+    }
+    if (this.dustColDirty) {
+      this.dustColAttr.needsUpdate = true;
+      this.dustColDirty = false;
     }
   }
 
@@ -2985,11 +3191,13 @@ export class KartEngine {
     const fz = -Math.cos(k.heading);
     const isStar = k.starTimer > 0;
     const isBullet = k.bulletTimer > 0;
-    const outerCol = isStar
-      ? `hsl(${Math.floor(((now * 0.18 + i * 70) % 360))},100%,58%)`
-      : isBullet
-      ? '#38bdf8'
-      : '#ff6d00';
+    if (isStar) {
+      _tmpColor.setHSL(((now * 0.0005 + i * 0.2) % 1), 1.0, 0.58);
+    } else if (isBullet) {
+      _tmpColor.set('#38bdf8');
+    } else {
+      _tmpColor.set('#ff6d00');
+    }
     const midCol = isBullet ? '#bae6fd' : '#ffd23f';
 
     const anchors = [rig.exhaustLeft, rig.exhaustRight];
@@ -3010,20 +3218,36 @@ export class KartEngine {
         -0.5,
         0.25
       );
-      // Golden-orange gradient flame tail particle
-      this.spawnParticle(
-        _tmpExPos.x - fx * 0.18,
-        _tmpExPos.y,
-        _tmpExPos.z - fz * 0.18,
-        -fx * (14.5 + Math.random() * 6.5) + (Math.random() - 0.5) * 1.6,
-        0.35 + (Math.random() - 0.5) * 1.0,
-        -fz * (14.5 + Math.random() * 6.5) + (Math.random() - 0.5) * 1.6,
-        Math.random() < 0.45 ? midCol : outerCol,
-        0.19 + Math.random() * 0.08,
-        0.68 + Math.random() * 0.28,
-        -0.8,
-        0.55
-      );
+      // Golden-orange gradient flame tail particle (zero string allocation during Star Power!)
+      if (Math.random() < 0.45) {
+        this.spawnParticle(
+          _tmpExPos.x - fx * 0.18,
+          _tmpExPos.y,
+          _tmpExPos.z - fz * 0.18,
+          -fx * (14.5 + Math.random() * 6.5) + (Math.random() - 0.5) * 1.6,
+          0.35 + (Math.random() - 0.5) * 1.0,
+          -fz * (14.5 + Math.random() * 6.5) + (Math.random() - 0.5) * 1.6,
+          midCol,
+          0.19 + Math.random() * 0.08,
+          0.68 + Math.random() * 0.28,
+          -0.8,
+          0.55
+        );
+      } else {
+        this.spawnParticleColor(
+          _tmpExPos.x - fx * 0.18,
+          _tmpExPos.y,
+          _tmpExPos.z - fz * 0.18,
+          -fx * (14.5 + Math.random() * 6.5) + (Math.random() - 0.5) * 1.6,
+          0.35 + (Math.random() - 0.5) * 1.0,
+          -fz * (14.5 + Math.random() * 6.5) + (Math.random() - 0.5) * 1.6,
+          _tmpColor,
+          0.19 + Math.random() * 0.08,
+          0.68 + Math.random() * 0.28,
+          -0.8,
+          0.55
+        );
+      }
       // Backward shooting hot sparks
       if (Math.random() < 0.68) {
         this.spawnParticle(
@@ -3094,8 +3318,10 @@ export class KartEngine {
       const boostSquat = k.boostTimer > 0 ? -0.055 : 0;
       const extraCornerRoll = k.visualSteer * speedRatio * (rig.category === 'moto' ? 0.16 : 0.06);
       rig.bodyTilt.rotation.x = k.pitch + boostSquat + trickFlip;
-      rig.bodyTilt.rotation.z = k.roll + extraCornerRoll;
-      rig.bodyTilt.scale.set(1, 1, 1);
+      rig.bodyTilt.rotation.z = k.roll + extraCornerRoll + k.antigravBank;
+      const squishY = k.squishTimer > 0 ? 0.38 : 1.0;
+      const squishXZ = k.squishTimer > 0 ? 1.24 : 1.0;
+      rig.bodyTilt.scale.set(squishXZ, squishY, squishXZ);
 
       const groundY = isBattle ? 0 : (this.samples[Math.floor(k.trackT * this.samples.length) % this.samples.length]?.y ?? k.y);
       rig.shadowDisc.position.y = Math.max(-3, -Math.max(0, k.y - groundY) + 0.05);
@@ -3267,10 +3493,19 @@ export class KartEngine {
     this.camRoll[camIdx] = nextRoll;
     cam.rotation.z += flipFaceToFace ? -nextRoll : nextRoll;
 
-    // Wide dynamic FOV surging nervously on high speed, boosts, Star Power & Bullet Bill!
-    const isSuper = k.boostTimer > 0 || k.starTimer > 0 || k.bulletTimer > 0;
-    const targetFov = isSuper ? 82 : 64 + Math.min(10, Math.max(0, k.speed) * 0.26);
-    const nextFov = cam.fov + (targetFov - cam.fov) * (1 - Math.exp(-7.5 * dt));
+    // Wide dynamic FOV surging dramatically on high speed, glide, boosts, Star Power, Cannon & Bullet Bill!
+    const isWarp = k.bulletTimer > 0 || k.vehicleMode === 'cannon';
+    const isSuper = k.boostTimer > 0 || k.starTimer > 0;
+    const isGlide = k.vehicleMode === 'glide';
+    const targetFov = isWarp
+      ? 94
+      : isSuper
+      ? 86
+      : isGlide
+      ? 78 + Math.min(8, Math.max(0, k.speed - 30) * 0.25)
+      : 64 + Math.min(14, Math.max(0, k.speed) * 0.34);
+    const fovRate = isWarp || isSuper ? 10.5 : 7.5;
+    const nextFov = cam.fov + (targetFov - cam.fov) * (1 - Math.exp(-fovRate * dt));
     if (Math.abs(nextFov - cam.fov) > 0.05) {
       cam.fov = nextFov;
       cam.updateProjectionMatrix();
@@ -3338,6 +3573,7 @@ export class KartEngine {
     const primarySlot = this.localSlots[0] ?? 0;
     const won = sorted[0]?.playerSlot === primarySlot;
     this.audio.playFinish(won);
+    this.audio.scheduleMenuAfterFinish(1500);
 
     this.finishTimer = 0;
     this.finishConfettiTimer = 0.08;
@@ -3656,6 +3892,10 @@ export class KartEngine {
       battleScore: isBattle ? k.battleScore : undefined,
       hasShine: isBattle && this.shineHolderId === k.id,
       shineCountdown: isBattle ? Math.max(0, Math.ceil(20 - k.shineHoldSec)) : undefined,
+      vehicleMode: k.vehicleMode,
+      squished: k.squishTimer > 0,
+      burning: k.burnTimer > 0,
+      moduleHint: getVehicleModeHudLabel(k.vehicleMode),
     };
   }
 
@@ -3666,27 +3906,30 @@ export class KartEngine {
       .filter((k): k is KartPhysicsState => Boolean(k))
       .map((k) => this.makeHud(k));
 
-    const localSet = new Set(this.localSlots);
+    this.localSlotsSet.clear();
+    for (let i = 0; i < this.localSlots.length; i++) {
+      this.localSlotsSet.add(this.localSlots[i]);
+    }
     const primarySlot = this.localSlots[0] ?? 0;
+    const hudKey = huds
+      .map((h) => `${h.rank}:${h.lap}:${h.speedKmh}:${h.coins}:${h.item}:${h.itemCharges}:${h.driftTier}:${Math.round(h.driftPct * 20)}:${h.countdown}:${h.eventBanner}:${h.lapBanner}:${h.wrongWay}:${h.fallen}:${h.starActive}:${h.bulletActive}:${h.frozen}:${h.boosting}:${h.slipstream}:${h.vehicleMode}:${h.squished}:${h.burning}:${h.battleTimeLeft}:${h.battleBalloons}:${Math.floor(h.raceTimeSec * 10)}`)
+      .join('|');
+    if (hudKey === this.lastHudKey) return;
+    this.lastHudKey = hudKey;
     const minimapRacers: MinimapRacer[] = this.karts.map((k) => {
       const pt = this.toMap(k.x, k.z);
-      const isGlobalHuman = k.playerSlot < this.globalHumanCount || localSet.has(k.playerSlot);
+      const isGlobalHuman = k.playerSlot < this.globalHumanCount || this.localSlotsSet.has(k.playerSlot);
       return {
         id: k.id,
         x: pt.x,
         y: pt.y,
         color: k.paintHex,
-        isLocal: localSet.has(k.playerSlot),
+        isLocal: this.localSlotsSet.has(k.playerSlot),
         isPrimary: k.playerSlot === primarySlot,
         isHuman: isGlobalHuman,
         humanLabel: isGlobalHuman ? `J${k.playerSlot + 1}` : undefined,
       };
     });
-    const hudKey = huds
-      .map((h) => `${h.rank}:${h.lap}:${h.speedKmh}:${h.coins}:${h.item}:${h.itemCharges}:${h.driftTier}:${Math.round(h.driftPct * 20)}:${h.countdown}:${h.eventBanner}:${h.lapBanner}:${h.wrongWay}:${h.fallen}:${h.starActive}:${h.bulletActive}:${h.frozen}:${h.battleTimeLeft}:${h.battleBalloons}:${Math.floor(h.raceTimeSec * 10)}`)
-      .join('|');
-    if (hudKey === this.lastHudKey && this.phase === 'title') return;
-    this.lastHudKey = hudKey;
     this.callbacks.onHudUpdate(huds, minimapRacers);
   }
 
@@ -3708,6 +3951,8 @@ export class KartEngine {
     this.renderer.domElement.removeEventListener('webglcontextlost', this.handleContextLost);
     this.renderer.domElement.removeEventListener('webglcontextrestored', this.handleContextRestored);
     this.audio.dispose();
+    disposeTrackModulesVisuals(this.modulesVisualRig);
+    this.modulesVisualRig = null;
     if (this.scene) {
       this.greenShells.forEach((s) => this.scene.remove(s.mesh));
       this.bananaHazards.forEach((b) => this.scene.remove(b.mesh));

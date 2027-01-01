@@ -848,7 +848,6 @@ function addUniversalTracksideDecor(
   poles.instanceMatrix.needsUpdate = true;
   arms.instanceMatrix.needsUpdate = true;
   bulbs.instanceMatrix.needsUpdate = true;
-  poles.castShadow = !isSoftwareGl;
   poles.computeBoundingSphere();
   arms.computeBoundingSphere();
   bulbs.computeBoundingSphere();
@@ -896,8 +895,6 @@ function addUniversalTracksideDecor(
   fPoles.instanceMatrix.needsUpdate = true;
   fBanners.instanceMatrix.needsUpdate = true;
   if (fBanners.instanceColor) fBanners.instanceColor.needsUpdate = true;
-  fPoles.castShadow = !isSoftwareGl;
-  fBanners.castShadow = !isSoftwareGl;
   fPoles.computeBoundingSphere();
   fBanners.computeBoundingSphere();
   decorGroup.add(fPoles, fBanners);
@@ -1002,11 +999,7 @@ function populateBiomeScenery(
     const mesas = new THREE.InstancedMesh(mesaBaseGeo, mesaMat, Math.max(1, mesaMats.length));
     const mids = new THREE.InstancedMesh(mesaMidGeo, mesaMat, Math.max(1, mesaMats.length));
     const caps = new THREE.InstancedMesh(mesaTopGeo, mesaCapMat, Math.max(1, mesaMats.length));
-    mesas.castShadow = !isSoftwareGl;
-    mesas.receiveShadow = true;
-    mids.castShadow = !isSoftwareGl;
-    mids.receiveShadow = true;
-    caps.receiveShadow = true;
+    // Distant mesas use contact shadow blobs to cut thousands of shadow-pass triangles
     mesaMats.forEach((m, i) => {
       dummy.position.set(m.x, 9 * m.sc - 2, m.z);
       dummy.scale.set(m.sc * 1.24, m.sc, m.sc * 0.94);
@@ -1073,8 +1066,6 @@ function populateBiomeScenery(
       rockPlacements.push({ x: p.x, z: p.z, sc, idx: i });
     }
     const rocks = new THREE.InstancedMesh(rockGeo, rockMat, Math.max(1, rockPlacements.length));
-    rocks.castShadow = !isSoftwareGl;
-    rocks.receiveShadow = true;
     rockPlacements.forEach((rp, k) => {
       dummy.position.set(rp.x, 0.7 * rp.sc, rp.z);
       dummy.scale.set(rp.sc * 1.35, rp.sc * 0.72, rp.sc * 1.1);
@@ -1106,9 +1097,6 @@ function populateBiomeScenery(
     const cacti = new THREE.InstancedMesh(cactusGeo, cactusMat, 128);
     const arms = new THREE.InstancedMesh(armGeo, cactusMat, 256);
     const blooms = new THREE.InstancedMesh(bloomGeo, bloomMat, 128);
-    cacti.castShadow = !isSoftwareGl;
-    cacti.receiveShadow = true;
-    arms.castShadow = !isSoftwareGl;
     let armIdx = 0;
     for (let i = 0; i < 128; i++) {
       const p = safeOffset(i * 3 + 2, 6.8, 28);
@@ -1153,8 +1141,6 @@ function populateBiomeScenery(
     const shrubGeo = new THREE.SphereGeometry(1.4, 10, 8);
     const shrubMat = new THREE.MeshStandardMaterial({ map: shrubTex, roughness: 0.78 });
     const shrubs = new THREE.InstancedMesh(shrubGeo, shrubMat, 110);
-    shrubs.castShadow = !isSoftwareGl;
-    shrubs.receiveShadow = true;
     for (let i = 0; i < 110; i++) {
       const p = safeOffset(i * 4 + 1, 6.2, 16);
       const sc = 0.65 + (i % 4) * 0.25;
@@ -1261,9 +1247,6 @@ function populateBiomeScenery(
     const crownMat = new THREE.MeshPhysicalMaterial({ map: palmTex, roughness: 0.42, clearcoat: 0.25, envMapIntensity: 0.5 });
     const trunks = new THREE.InstancedMesh(trunkGeo, trunkMat, 140);
     const crowns = new THREE.InstancedMesh(crownGeo, crownMat, 140 * 3);
-    trunks.castShadow = !isSoftwareGl;
-    crowns.castShadow = !isSoftwareGl;
-    crowns.receiveShadow = true;
     let cIdx = 0;
     for (let i = 0; i < 140; i++) {
       const p = safeOffset(i * 3 + 1, 7.0, 26);
@@ -1309,8 +1292,6 @@ function populateBiomeScenery(
       envMapIntensity: 1.35,
     });
     const towers = new THREE.InstancedMesh(towerGeo, towerMat, 96);
-    towers.castShadow = !isSoftwareGl;
-    towers.receiveShadow = true;
     for (let i = 0; i < 96; i++) {
       const p = safeOffset(i * 4 + 2, 18, 72);
       const h = 34 + (i % 7) * 18;
@@ -1361,7 +1342,6 @@ function populateBiomeScenery(
       peakPlaced.push({ x: px, z: pz, sc, idx: i });
     }
     const peaks = new THREE.InstancedMesh(peakGeo, peakMat, Math.max(1, peakPlaced.length));
-    peaks.receiveShadow = true;
     peakPlaced.forEach((pk, k) => {
       dummy.position.set(pk.x, 38 * pk.sc - 2, pk.z);
       dummy.scale.set(pk.sc * 1.15, pk.sc * 1.25, pk.sc);
@@ -1386,10 +1366,6 @@ function populateBiomeScenery(
     const trunks = new THREE.InstancedMesh(trunkGeo, trunkMat, pCount);
     const tier1 = new THREE.InstancedMesh(tierGeo, pineMat, pCount);
     const tier2 = new THREE.InstancedMesh(snowCapGeo, snowCapMat, pCount);
-    trunks.castShadow = !isSoftwareGl;
-    tier1.castShadow = !isSoftwareGl;
-    tier1.receiveShadow = true;
-    tier2.castShadow = !isSoftwareGl;
     for (let i = 0; i < pCount; i++) {
       const p = safeOffset(i * 2 + 1, 6.8, 34);
       const sc = 0.75 + (i % 6) * 0.16;
@@ -1454,8 +1430,6 @@ function populateBiomeScenery(
       spirePlaced.push({ x: p.x, z: p.z, sc, idx: i });
     }
     const spires = new THREE.InstancedMesh(spireGeo, spireMat, Math.max(1, spirePlaced.length));
-    spires.castShadow = !isSoftwareGl;
-    spires.receiveShadow = true;
     spirePlaced.forEach((sp, k) => {
       dummy.position.set(sp.x, 4.5 * sp.sc - 2, sp.z);
       dummy.scale.set(sp.sc * 1.1, sp.sc * 1.85, sp.sc);
@@ -1485,9 +1459,6 @@ function populateBiomeScenery(
     const tCount = 165;
     const trunks = new THREE.InstancedMesh(trunkGeo, trunkMat, tCount);
     const crowns = new THREE.InstancedMesh(crownGeo, crownMat, tCount * 2);
-    trunks.castShadow = !isSoftwareGl;
-    crowns.castShadow = !isSoftwareGl;
-    crowns.receiveShadow = true;
     const autumnPalette = ['#e63946', '#f77f00', '#fcbf49', '#e85d04', '#dc2f02'];
     let cIdx = 0;
     for (let i = 0; i < tCount; i++) {
@@ -1579,8 +1550,6 @@ function populateBiomeScenery(
     ];
     const pyrs = new THREE.InstancedMesh(pyrGeo, pyrMat, pyrPositions.length);
     const caps = new THREE.InstancedMesh(capGeo, capMat, pyrPositions.length);
-    pyrs.castShadow = !isSoftwareGl;
-    pyrs.receiveShadow = true;
     pyrPositions.forEach((m, i) => {
       dummy.position.set(m.x, 19 * m.sc, m.z);
       dummy.scale.setScalar(m.sc);
@@ -1601,8 +1570,6 @@ function populateBiomeScenery(
     const obGeo = new THREE.CylinderGeometry(0.95, 1.8, 18, 4);
     const obMat = new THREE.MeshStandardMaterial({ color: '#e6b85c', map: stoneTex, bumpMap: stoneTex, bumpScale: 0.3, roughness: 0.66 });
     const obs = new THREE.InstancedMesh(obGeo, obMat, 36);
-    obs.castShadow = !isSoftwareGl;
-    obs.receiveShadow = true;
     for (let i = 0; i < 36; i++) {
       const p = safeOffset(i * 10 + 4, 8.8, 22);
       const sc = 0.8 + (i % 3) * 0.25;
@@ -1642,8 +1609,6 @@ function populateBiomeScenery(
     const crownMat = new THREE.MeshPhysicalMaterial({ map: palmTex, roughness: 0.42, clearcoat: 0.25 });
     const trunks = new THREE.InstancedMesh(trunkGeo, trunkMat, 48);
     const crowns = new THREE.InstancedMesh(crownGeo, crownMat, 48);
-    trunks.castShadow = !isSoftwareGl;
-    crowns.castShadow = !isSoftwareGl;
     for (let i = 0; i < 48; i++) {
       const a = (i / 14) * Math.PI * 2;
       const px = i < 14 ? -48 + Math.cos(a) * 38 : safeOffset(i * 7, 8.2, 28).x;
@@ -1691,7 +1656,6 @@ function populateBiomeScenery(
     const umbMat = new THREE.MeshPhysicalMaterial({ color: '#ffffff', roughness: 0.32, clearcoat: 0.38, envMapIntensity: 0.65 });
     const poles = new THREE.InstancedMesh(poleGeo, poleMat, 68);
     const umbs = new THREE.InstancedMesh(umbGeo, umbMat, 68);
-    umbs.castShadow = !isSoftwareGl;
     const umbColors = ['#ff4d6d', '#ffd60a', '#00b4d8', '#fb8500', '#a855f7'];
     for (let i = 0; i < 68; i++) {
       const p = safeOffset(i * 5 + 2, 7.0, 22);
@@ -1738,8 +1702,6 @@ function populateBiomeScenery(
     const crownMat = new THREE.MeshPhysicalMaterial({ map: palmTex, roughness: 0.4, clearcoat: 0.25 });
     const trunks = new THREE.InstancedMesh(trunkGeo, trunkMat, 110);
     const crowns = new THREE.InstancedMesh(crownGeo, crownMat, 110);
-    trunks.castShadow = !isSoftwareGl;
-    crowns.castShadow = !isSoftwareGl;
     for (let i = 0; i < 110; i++) {
       const p = safeOffset(i * 3 + 1, 8.6, 28);
       const sc = 0.8 + (i % 4) * 0.16;
@@ -1792,9 +1754,6 @@ function populateBiomeScenery(
     const sCount = 165;
     const trunks = new THREE.InstancedMesh(trunkGeo, trunkMat, sCount);
     const crowns = new THREE.InstancedMesh(crownGeo, crownMat, sCount * 2);
-    trunks.castShadow = !isSoftwareGl;
-    crowns.castShadow = !isSoftwareGl;
-    crowns.receiveShadow = true;
     const sakuraPalette = ['#f9a8d4', '#fbcfe8', '#f472b6', '#ffe4e6'];
     let cIdx = 0;
     for (let i = 0; i < sCount; i++) {
@@ -1860,7 +1819,6 @@ function populateBiomeScenery(
     const standMat = new THREE.MeshStandardMaterial({ color: '#ffffff', map: crowdTex, roughness: 0.68 });
     const standGeo = new THREE.BoxGeometry(20, 10.5, 7.6);
     const stands = new THREE.InstancedMesh(standGeo, standMat, 36);
-    stands.castShadow = !isSoftwareGl;
     stands.receiveShadow = true;
 
     const poleGeo = new THREE.CylinderGeometry(0.35, 0.5, 26, 10);
@@ -1909,8 +1867,6 @@ function populateBiomeScenery(
     const bushGeo = new THREE.SphereGeometry(3.2, 12, 10);
     const bushMat = new THREE.MeshPhysicalMaterial({ map: bushTex, roughness: 0.45, clearcoat: 0.25 });
     const bushes = new THREE.InstancedMesh(bushGeo, bushMat, 108);
-    bushes.castShadow = !isSoftwareGl;
-    bushes.receiveShadow = true;
     for (let i = 0; i < 108; i++) {
       const p = safeOffset(i * 4 + 3, 12, 34);
       const sc = 0.8 + (i % 4) * 0.25;

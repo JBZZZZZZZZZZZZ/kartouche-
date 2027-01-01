@@ -7,6 +7,11 @@ import {
   sampleTrackAtT,
   type TrackSample,
 } from './trackMath';
+import {
+  getSafeAiLateralTarget,
+  isChunkActiveForSafeRecovery,
+  stepCannonFlight,
+} from './trackModules';
 import type {
   BattleVariant,
   CircuitDef,
@@ -292,6 +297,37 @@ export function createInitialKartState(params: {
     ultraDriftsCount: 0,
     itemsHitCount: 0,
     hitsTakenCount: 0,
+    vehicleMode: 'standard',
+    modeLockedByCannon: false,
+    cannonId: null,
+    cannonProgress: 0,
+    cannonDuration: 1,
+    cannonStartX: x,
+    cannonStartY: startSample.y,
+    cannonStartZ: z,
+    cannonCtrlX: x,
+    cannonCtrlY: startSample.y,
+    cannonCtrlZ: z,
+    cannonEndX: x,
+    cannonEndY: startSample.y,
+    cannonEndZ: z,
+    cannonEndHeading: heading,
+    cannonExitMode: 'standard',
+    cannonExitSpeed: 40,
+    glidePitch: 0,
+    glideBaseLift: 4.5,
+    glideMinFall: 1.5,
+    glideMaxFall: 9.5,
+    glidePitchSens: 1.8,
+    glideAltCap: 24,
+    glideStartT: 0,
+    squishTimer: 0,
+    burnTimer: 0,
+    bumperCooldown: 0,
+    postSanctionInvuln: 0,
+    padCooldown: 0,
+    antigravBank: 0,
+    secretBonusActive: false,
   };
 }
 
@@ -299,13 +335,28 @@ export function createInitialKartState(params: {
  * Cleanly lifts and resets a fallen or stuck kart back onto the center of the track
  * facing the forward tangent, clearing spinout/drift and granting brief invulnerability.
  */
-export function recoverKartToTrack(kart: KartPhysicsState, samples: TrackSample[]): void {
+export function recoverKartToTrack(
+  kart: KartPhysicsState,
+  samples: TrackSample[],
+  circuit?: CircuitDef,
+  leaderLap = 1
+): void {
   const nearest = findNearestTrackSample(samples, kart.x, kart.z, Math.floor(kart.trackT * samples.length));
-  // Prefer nearest safe track centerline slightly ahead so player never falls into same trap
+  // Prefer nearest safe track centerline slightly ahead, avoiding any collapsed trackChunk!
   const safeSample = sampleTrackAtT(samples, nearest.t);
-  kart.x = safeSample.x;
+  let safeLat = 0;
+  if (circuit) {
+    if (!isChunkActiveForSafeRecovery(circuit, safeSample.t, 0, leaderLap)) {
+      if (isChunkActiveForSafeRecovery(circuit, safeSample.t, circuit.roadHalfWidth * 0.55, leaderLap)) {
+        safeLat = circuit.roadHalfWidth * 0.55;
+      } else if (isChunkActiveForSafeRecovery(circuit, safeSample.t, -circuit.roadHalfWidth * 0.55, leaderLap)) {
+        safeLat = -circuit.roadHalfWidth * 0.55;
+      }
+    }
+  }
+  kart.x = safeSample.x + safeSample.rx * safeLat;
   kart.y = safeSample.y + 1.8;
-  kart.z = safeSample.z;
+  kart.z = safeSample.z + safeSample.rz * safeLat;
   kart.vy = 0;
   kart.heading = computeTrackHeading(safeSample);
   kart.speed = Math.max(8, kart.speed * 0.35);
@@ -316,15 +367,23 @@ export function recoverKartToTrack(kart: KartPhysicsState, samples: TrackSample[
   kart.driftTier = 0;
   kart.turnHoldTimer = 0;
   kart.spinoutTimer = 0;
+  kart.burnTimer = 0;
+  kart.squishTimer = 0;
+  kart.modeLockedByCannon = false;
+  kart.cannonId = null;
+  if (kart.vehicleMode === 'cannon' || kart.vehicleMode === 'glide') {
+    kart.vehicleMode = 'standard';
+  }
+  kart.glidePitch = 0;
   kart.fallen = false;
   kart.grounded = false;
   kart.recoverTimer = 0.75;
   kart.invulnTimer = 2.0;
   kart.obstacleCooldown = 0.25;
   kart.wrongWay = false;
-  kart.lastSafeX = safeSample.x;
+  kart.lastSafeX = kart.x;
   kart.lastSafeY = safeSample.y;
-  kart.lastSafeZ = safeSample.z;
+  kart.lastSafeZ = kart.z;
   kart.lastSafeHeading = kart.heading;
   kart.lastSafeT = safeSample.t;
 }
@@ -358,8 +417,21 @@ export function stepKartPhysics(
 
   // Active manual recovery ("Remonter sur la route")
   if (input.recoverJustPressed && kart.recoverTimer <= 0) {
-    recoverKartToTrack(kart, samples);
+    recoverKartToTrack(kart, samples, circuit, Math.max(1, kart.lap));
     events.recovered = true;
+    return events;
+  }
+
+  // Kinematic Cannon flight overrides standard driving controls and ignores collisions until exit
+  if (kart.modeLockedByCannon && kart.vehicleMode === 'cannon') {
+    const res = stepCannonFlight(kart, dt);
+    const nearNow = findNearestTrackSample(samples, kart.x, kart.z, sampleHintIdx);
+    kart.trackT = nearNow.t;
+    kart.distFromCenter = nearNow.distXZ;
+    kart.progress = (kart.lap - 1) + nearNow.t;
+    if (res.completed) {
+      events.jumped = res.exitMode === 'glide';
+    }
     return events;
   }
 
@@ -554,6 +626,12 @@ export function stepKartPhysics(
       if (!invincible && kart.shrinkTimer > 0) {
         topSpeed *= 0.72;
       }
+      if (!invincible && kart.squishTimer > 0) {
+        topSpeed *= 0.66;
+      }
+      if (!invincible && kart.burnTimer > 0) {
+        topSpeed *= 0.48;
+      }
       if (invincible) {
         topSpeed += 12.0;
       }
@@ -681,11 +759,38 @@ export function stepKartPhysics(
   }
 
   if (!kart.grounded) {
-    kart.vy -= 26.5 * dt;
+    if (kart.vehicleMode === 'glide') {
+      // 3-axis glide flight: pitchAnalog (+1 dive = faster, -1 pull up = longer air time)
+      const pitchInput = input.pitchAnalog !== undefined
+        ? Math.max(-1, Math.min(1, input.pitchAnalog))
+        : 0;
+      kart.glidePitch = dampScalar(kart.glidePitch, pitchInput * 0.42, 6.0, dt);
+      const diveFactor = Math.max(0, pitchInput);
+      const climbFactor = Math.max(0, -pitchInput);
+      const targetFall = -(kart.glideMinFall + (kart.glideMaxFall - kart.glideMinFall) * (0.28 + diveFactor * 0.72 - climbFactor * 0.24));
+      kart.vy = dampScalar(kart.vy, targetFall, 3.2, dt);
+      if (diveFactor > 0.1) {
+        kart.speed = Math.min(62, kart.speed + diveFactor * 9.5 * dt);
+      } else if (climbFactor > 0.1) {
+        kart.speed = Math.max(24, kart.speed - climbFactor * 4.0 * dt);
+      }
+      // Enforce glide altitude cap relative to road deck
+      const maxAlt = afterNear.sample.y + (kart.glideAltCap || 24);
+      if (kart.y > maxAlt) {
+        kart.y = maxAlt;
+        kart.vy = Math.min(kart.vy, -1.0);
+      }
+      kart.pitch = dampScalar(kart.pitch, -kart.glidePitch, 8.0, dt);
+    } else if (kart.vehicleMode === 'submerged') {
+      // Reduced gravity & longer floaty vertical inertia underwater
+      kart.vy -= 14.8 * dt;
+    } else {
+      kart.vy -= 26.5 * dt;
+    }
     kart.y += kart.vy * dt;
     if (kart.y <= groundY) {
       if (kart.fallen) {
-        recoverKartToTrack(kart, samples);
+        recoverKartToTrack(kart, samples, circuit, Math.max(1, kart.lap));
         events.recovered = true;
       } else {
         kart.y = groundY;
@@ -696,16 +801,25 @@ export function stepKartPhysics(
         kart.vy = 0;
         kart.grounded = true;
         kart.trickDoneInAir = false;
+        if (kart.vehicleMode === 'glide') {
+          kart.vehicleMode = 'standard';
+          kart.glidePitch = 0;
+          kart.pitch = 0;
+        }
       }
     }
   } else {
-    kart.y = dampScalar(kart.y, groundY, 22, dt);
+    kart.y = dampScalar(kart.y, groundY, kart.vehicleMode === 'submerged' ? 14 : 22, dt);
     kart.vy = 0;
+    if (kart.vehicleMode === 'glide') {
+      kart.vehicleMode = 'standard';
+      kart.glidePitch = 0;
+    }
   }
 
   // Safety auto-recovery if kart drops too far below track or wanders way off bounds
   if (kart.y < afterNear.sample.y - 5.5 || afterNear.distXZ > trackHalfW + 18) {
-    recoverKartToTrack(kart, samples);
+    recoverKartToTrack(kart, samples, circuit, Math.max(1, kart.lap));
     events.recovered = true;
   }
 
@@ -838,7 +952,9 @@ export function buildAiControlInput(
   samples: TrackSample[],
   engineClass: EngineClass,
   rubberBandOffset: number,
-  dt: number
+  dt: number,
+  circuit?: CircuitDef,
+  leaderLap = 1
 ): ControlInput {
   const cls = ENGINE_CLASSES[engineClass];
   kart.aiLaneTimer -= dt;
@@ -869,10 +985,14 @@ export function buildAiControlInput(
   const offCenterRatio = near.distXZ / roadHalfGuess;
 
   // Strongly pull target lane back to asphalt centerline whenever pushed wide or hugging rails
-  const safeLane = offCenterRatio > 0.68 ? 0 : Math.max(-5.8, Math.min(5.8, kart.laneOffset));
+  // Also route safely around any collapsed trackChunk!
+  const rawSafeLane = offCenterRatio > 0.68 ? 0 : Math.max(-5.8, Math.min(5.8, kart.laneOffset));
   const lookAhead = offCenterRatio > 0.72 ? 0.018 : kart.personality === 'line' ? 0.03 : 0.025;
   const targetSample = sampleTrackAtT(samples, near.t + lookAhead);
   const farSample = sampleTrackAtT(samples, near.t + 0.055);
+  const safeLane = circuit
+    ? getSafeAiLateralTarget(circuit, targetSample.t, rawSafeLane, leaderLap)
+    : rawSafeLane;
 
   const tx = targetSample.x + targetSample.rx * safeLane;
   const tz = targetSample.z + targetSample.rz * safeLane;
@@ -1042,6 +1162,29 @@ export function resolveKartCollisions(karts: KartPhysicsState[]): { a: number; b
           b.itemsHitCount += 1;
         }
         hits.push({ a: i, b: j, strength: Math.max(strength, 0.7) });
+        continue;
+      }
+
+      // Rewarding antigravity interaction: kart bump triggers a Spin-Boost turbo instead of punishment!
+      if ((a.vehicleMode === 'antigrav' || b.vehicleMode === 'antigrav') && !a.modeLockedByCannon && !b.modeLockedByCannon) {
+        if (a.bumperCooldown <= 0 && b.bumperCooldown <= 0) {
+          a.boostTimer = Math.max(a.boostTimer, 0.75);
+          a.boostStrength = Math.max(a.boostStrength, 11.5);
+          b.boostTimer = Math.max(b.boostTimer, 0.75);
+          b.boostStrength = Math.max(b.boostStrength, 11.5);
+          a.bumperCooldown = 0.45;
+          b.bumperCooldown = 0.45;
+          a.squashY = 1.15;
+          b.squashY = 1.15;
+        }
+        const halfSep = overlap * 0.56;
+        a.x -= nx * halfSep;
+        a.z -= nz * halfSep;
+        b.x += nx * halfSep;
+        b.z += nz * halfSep;
+        applyLateralSwerve(a, -nx, -nz, 3.2);
+        applyLateralSwerve(b, nx, nz, 3.2);
+        hits.push({ a: i, b: j, strength: Math.max(strength, 0.55) });
         continue;
       }
 

@@ -77,7 +77,7 @@ public class ApkUpdater {
         this.webView = webView;
     }
 
-    /** Retourne true uniquement si la connexion active passe par le Wi-Fi. */
+    /** Retourne true si la connexion active passe par le Wi-Fi. */
     public boolean isOnWifi() {
         ConnectivityManager cm = (ConnectivityManager) activity.getSystemService(Context.CONNECTIVITY_SERVICE);
         if (cm == null) return false;
@@ -87,6 +87,24 @@ public class ApkUpdater {
         return caps != null
             && caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
             && caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET);
+    }
+
+    /** Retourne true si la connexion active dispose d'Internet (Wi-Fi, 4G/5G ou Ethernet). */
+    public boolean isOnConnectedNetwork() {
+        ConnectivityManager cm = (ConnectivityManager) activity.getSystemService(Context.CONNECTIVITY_SERVICE);
+        if (cm == null) return false;
+        Network active = cm.getActiveNetwork();
+        if (active == null) return false;
+        NetworkCapabilities caps = cm.getNetworkCapabilities(active);
+        return caps != null
+            && caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+            && (caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
+                || caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)
+                || caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET));
+    }
+
+    private String getNetworkLabel() {
+        return isOnWifi() ? "Wi-Fi" : "4G/mobile";
     }
 
     private static boolean isAllowedHttpsUrl(String urlStr) {
@@ -234,9 +252,9 @@ public class ApkUpdater {
     }
 
     public void checkOnWifi(boolean force) {
-        if (!isOnWifi()) {
+        if (!isOnConnectedNetwork()) {
             if (force) {
-                notifyWebStatus("no-wifi", "Connectez-vous au Wi-Fi pour vérifier.", 0, "");
+                notifyWebStatus("no-network", "Connectez-vous au Wi-Fi ou en 4G pour vérifier.", 0, "");
             }
             return;
         }
@@ -266,7 +284,7 @@ public class ApkUpdater {
         }
         lastCheckAt = now;
         if (force) {
-            notifyWebStatus("checking", "Vérification sur GitHub…", 0, "");
+            notifyWebStatus("checking", "Vérification sur GitHub (" + getNetworkLabel() + ")…", 0, "");
         }
 
         executor.execute(() -> {
@@ -301,15 +319,15 @@ public class ApkUpdater {
                     return;
                 }
 
-                // Vérifie une seconde fois qu'on est bien toujours en Wi-Fi avant le téléchargement
-                if (!isOnWifi()) {
+                // Vérifie que la connexion (Wi-Fi ou 4G) est toujours active avant le téléchargement
+                if (!isOnConnectedNetwork()) {
                     if (force) {
-                        notifyWebStatus("no-wifi", "Wi-Fi interrompu avant téléchargement.", remoteCode, remoteName);
+                        notifyWebStatus("no-network", "Connexion interrompue avant téléchargement.", remoteCode, remoteName);
                     }
                     return;
                 }
 
-                notifyWebStatus("downloading", "Téléchargement v" + remoteName + "…", remoteCode, remoteName);
+                notifyWebStatus("downloading", "Téléchargement v" + remoteName + " (" + getNetworkLabel() + ")…", remoteCode, remoteName);
 
                 File updatesDir = new File(activity.getCacheDir(), "updates");
                 if (!updatesDir.exists() && !updatesDir.mkdirs()) {
@@ -420,7 +438,7 @@ public class ApkUpdater {
                 int n;
                 long total = 0L;
                 while ((n = in.read(buf)) != -1) {
-                    if (!isOnWifi()) {
+                    if (!isOnConnectedNetwork()) {
                         return null;
                     }
                     total += n;

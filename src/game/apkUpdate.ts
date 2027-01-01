@@ -10,6 +10,7 @@ export type ApkUpdateStatus =
   | 'ready'
   | 'up-to-date'
   | 'no-wifi'
+  | 'no-network'
   | 'signature-mismatch'
   | 'error';
 

@@ -181,10 +181,198 @@ export interface CircuitDef {
   iceZones?: [number, number][];
   mudZones?: [number, number][]; // Malus: slow mud/sand patches on road edge
   tunnelZones?: [number, number][]; // Illuminated arched rock/mountain tunnels
+  beatBpm?: number; // Global deterministic rhythm tempo (beatClock)
+  modules?: TrackModulesDef; // Modular gameplay primitives overlaid on base spline
   goldTimeSec: number;
   silverTimeSec: number;
   bronzeTimeSec: number;
   platinumTimeSec: number;
+}
+
+export type VehicleMode = 'standard' | 'antigrav' | 'submerged' | 'glide' | 'cannon';
+
+export type SanctionType = 'bounce' | 'squish' | 'burn' | 'fall';
+
+export interface ZoneVolumeDef {
+  id: string;
+  startT: number;
+  endT: number;
+  gravityMult?: number;
+  dragFactor?: number;
+  steerMult?: number;
+  speedCapMult?: number;
+  bankAngle?: number; // visual roll tilt for antigrav curves
+  windUp?: number; // vertical updraft velocity (m/s) for glide
+  windLateral?: number; // lateral crosswind velocity (m/s) for glide
+}
+
+export interface GlideLaunchDef {
+  id: string;
+  t: number;
+  lateralOffset: number;
+  width: number;
+  baseLift: number;
+  minFallSpeed: number;
+  maxFallSpeed: number;
+  pitchSens: number;
+  altitudeCap: number;
+  forwardBoost: number;
+  windUp?: number;
+  windLateral?: number;
+}
+
+export interface TrafficConvoyDef {
+  id: string;
+  mode: 'spline' | 'crossing';
+  speed: number; // trackT/s for spline, or m/s for crossing
+  count: number;
+  phaseOffset: number;
+  lateralOffset: number; // for spline traffic
+  crossT?: number; // for crossing traffic
+  crossSpan?: number;
+  hasRampCollider?: boolean;
+  colorHex: string;
+  direction?: 1 | -1;
+}
+
+export interface CrusherTrapDef {
+  id: string;
+  t: number;
+  lateralOffset: number;
+  radius: number;
+  periodSec: number;
+  phaseOffset: number;
+  telegraphSec: number;
+  holdSec: number;
+  riseSec: number;
+  sanction: 'squish' | 'bounce';
+  syncToBeat?: boolean;
+  shockwaveRadius?: number;
+  colorHex?: string;
+}
+
+export interface RollingSphereDef {
+  id: string;
+  t: number;
+  mode: 'sweep' | 'bounce';
+  radius: number;
+  speed: number; // lateral m/s
+  lateralSpan: number;
+  phaseOffset: number;
+  knockback: number;
+  colorHex: string;
+}
+
+export interface BumperDef {
+  id: string;
+  t: number;
+  lateralOffset: number;
+  radius: number;
+  restitution: number; // >1 radial bounce
+  moveSpan?: number;
+  moveSpeed?: number;
+  phaseOffset?: number;
+  antigravSpinBoost?: boolean; // rewarding impulse instead of push in antigrav
+  colorHex?: string;
+}
+
+export interface GeyserDef {
+  id: string;
+  t: number;
+  lateralOffset: number;
+  radius: number;
+  profile: 'punitive' | 'propulsive';
+  periodSec: number;
+  phaseOffset: number;
+  telegraphSec: number;
+  activeSec: number;
+  cooldownSec: number;
+  liftStrength: number; // for propulsive
+  syncToBeat?: boolean;
+  colorHex?: string;
+}
+
+export interface ElasticPadDef {
+  id: string;
+  t: number;
+  lateralOffset: number;
+  radius: number;
+  kind: 'elastic' | 'rigid';
+  impulseY: number;
+  impulseForward: number;
+  colorHex?: string;
+}
+
+export interface CannonDef {
+  id: string;
+  startT: number;
+  endT: number;
+  lateralOffset: number;
+  radius: number;
+  arcHeight: number;
+  durationSec: number;
+  exitMode: 'standard' | 'glide';
+  exitSpeed: number;
+  colorHex?: string;
+}
+
+export interface ConveyorDef {
+  id: string;
+  startT: number;
+  endT: number;
+  minLateral: number;
+  maxLateral: number;
+  forwardVel: number; // additive m/s along tangent
+  lateralVel: number; // additive m/s sideways
+  colorHex?: string;
+}
+
+export interface ReactiveTileDef {
+  id: string;
+  startT: number;
+  endT: number;
+  count: number;
+  bounceAmp: number;
+  colorHex?: string;
+}
+
+export interface TrackChunkDef {
+  id: string;
+  startT: number;
+  endT: number;
+  side: 'left' | 'right' | 'center';
+  warnAtLap: number; // global leader lap triggering cracks/vibration
+  collapseAtLap: number; // global leader lap triggering collapse
+  colorHex?: string;
+}
+
+export interface SecretPathDef {
+  id: string;
+  startT: number;
+  endT: number;
+  side: 'left' | 'right';
+  width: number;
+  condition: 'free' | 'boost' | 'open-on-lap';
+  openAtLap?: number;
+  elevated?: boolean;
+  colorHex?: string;
+}
+
+export interface TrackModulesDef {
+  waterZones?: ZoneVolumeDef[];
+  antigravZones?: ZoneVolumeDef[];
+  glideLaunches?: GlideLaunchDef[];
+  traffic?: TrafficConvoyDef[];
+  crushers?: CrusherTrapDef[];
+  spheres?: RollingSphereDef[];
+  bumpers?: BumperDef[];
+  geysers?: GeyserDef[];
+  elasticPads?: ElasticPadDef[];
+  cannons?: CannonDef[];
+  conveyors?: ConveyorDef[];
+  reactiveTiles?: ReactiveTileDef[];
+  trackChunks?: TrackChunkDef[];
+  secretPaths?: SecretPathDef[];
 }
 
 export interface CupDef {
@@ -303,6 +491,38 @@ export interface KartPhysicsState {
   ultraDriftsCount: number;
   itemsHitCount: number;
   hitsTakenCount: number;
+  // Modular track state machine & sanction fields
+  vehicleMode: VehicleMode;
+  modeLockedByCannon: boolean;
+  cannonId: string | null;
+  cannonProgress: number;
+  cannonDuration: number;
+  cannonStartX: number;
+  cannonStartY: number;
+  cannonStartZ: number;
+  cannonCtrlX: number;
+  cannonCtrlY: number;
+  cannonCtrlZ: number;
+  cannonEndX: number;
+  cannonEndY: number;
+  cannonEndZ: number;
+  cannonEndHeading: number;
+  cannonExitMode: 'standard' | 'glide';
+  cannonExitSpeed: number;
+  glidePitch: number;
+  glideBaseLift: number;
+  glideMinFall: number;
+  glideMaxFall: number;
+  glidePitchSens: number;
+  glideAltCap: number;
+  glideStartT: number;
+  squishTimer: number;
+  burnTimer: number;
+  bumperCooldown: number;
+  postSanctionInvuln: number;
+  padCooldown: number;
+  antigravBank: number;
+  secretBonusActive: boolean;
 }
 
 export type ItemThrowDirection = 'forward' | 'backward' | 'auto';
@@ -314,6 +534,7 @@ export interface ControlInput {
   left: boolean;
   right: boolean;
   steerAnalog?: number; // +1 = left, -1 = right (from central touch joystick)
+  pitchAnalog?: number; // -1 = pull up (climb/distance), +1 = dive (speed) in glide mode
   drift: boolean;
   useItem: boolean;
   itemJustPressed: boolean;
@@ -406,6 +627,10 @@ export interface PlayerHudSnapshot {
   battleScore?: number;
   hasShine?: boolean;
   shineCountdown?: number;
+  vehicleMode?: VehicleMode;
+  squished?: boolean;
+  burning?: boolean;
+  moduleHint?: string | null;
 }
 
 export interface AchievementDef {

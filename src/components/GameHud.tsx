@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
+import { SpeedLinesOverlay } from './SpeedLinesOverlay';
 import {
   Bomb,
   Camera,
@@ -780,12 +781,18 @@ export const GameHud: React.FC<GameHudProps> = React.memo(({
     <div className="flex flex-wrap items-center gap-1.5 text-[10px] font-bold">
       {hud.starActive && <span className="rounded bg-amber-400 px-1.5 py-0.5 text-slate-950">ÉTOILE !</span>}
       {hud.bulletActive && <span className="rounded bg-rose-500 px-1.5 py-0.5 text-white">BILL BALLE</span>}
+      {hud.vehicleMode === 'glide' && <span className="rounded bg-sky-400 px-1.5 py-0.5 text-slate-950">VOL PLANÉ</span>}
+      {hud.vehicleMode === 'submerged' && <span className="rounded bg-cyan-500 px-1.5 py-0.5 text-slate-950">IMMERSION</span>}
+      {hud.vehicleMode === 'antigrav' && <span className="rounded bg-violet-500 px-1.5 py-0.5 text-white">ANTIGRAV</span>}
+      {hud.vehicleMode === 'cannon' && <span className="rounded bg-amber-500 px-1.5 py-0.5 text-slate-950">CANON !</span>}
       {hud.frozen && <span className="rounded bg-cyan-400 px-1.5 py-0.5 text-slate-950">GELÉ !</span>}
+      {hud.squished && <span className="rounded bg-orange-600 px-1.5 py-0.5 text-white">ÉCRASÉ !</span>}
+      {hud.burning && <span className="rounded bg-red-600 px-1.5 py-0.5 text-white">BRÛLURE !</span>}
       {hud.rearGuardActive && <span className="rounded bg-emerald-500/30 px-1.5 py-0.5 text-emerald-200">GARDE AR.</span>}
       {hud.slipstream && <span className="rounded bg-cyan-500/25 px-1.5 py-0.5 text-cyan-200">ASPIRATION</span>}
       {hud.shielded && <span className="rounded bg-emerald-500/25 px-1.5 py-0.5 text-emerald-200">ÉGIDE</span>}
       {hud.magnetActive && <span className="rounded bg-amber-500/25 px-1.5 py-0.5 text-amber-200">AIMANT</span>}
-      {hud.malusLabel && !hud.frozen && <span className="rounded bg-purple-600/80 px-1.5 py-0.5 text-white">{hud.malusLabel}</span>}
+      {hud.malusLabel && !hud.frozen && !hud.squished && !hud.burning && <span className="rounded bg-purple-600/80 px-1.5 py-0.5 text-white">{hud.malusLabel}</span>}
       {hud.fallen && <span className="rounded bg-red-600/85 px-1.5 py-0.5 text-white">CHUTE !</span>}
       {hud.recovering && <span className="rounded bg-sky-500/85 px-1.5 py-0.5 text-slate-950">RETOUR PISTE…</span>}
     </div>
@@ -970,61 +977,33 @@ export const GameHud: React.FC<GameHudProps> = React.memo(({
   const driftBarColor =
     p1.driftTier === 3 ? 'bg-violet-400' : p1.driftTier === 2 ? 'bg-orange-400' : p1.driftTier === 1 ? 'bg-cyan-400' : 'bg-slate-400';
 
+  const isWarpMode = p1.bulletActive || p1.vehicleMode === 'cannon';
   const speedFxIntensity =
-    p1.starActive || p1.bulletActive
+    p1.starActive || isWarpMode
       ? 1
       : p1.boosting
-        ? 0.85
-        : p1.slipstream
-          ? 0.55
-          : p1.speedKmh > 125
-            ? Math.min(0.6, (p1.speedKmh - 125) / 75)
-            : 0;
-  const speedFxColor = p1.starActive
-    ? '#fde047'
-    : p1.bulletActive
-      ? '#fb7185'
+        ? 0.9
+        : p1.vehicleMode === 'glide'
+          ? 0.68
+          : p1.slipstream
+            ? 0.6
+            : p1.speedKmh > 118
+              ? Math.min(0.68, (p1.speedKmh - 118) / 72)
+              : 0;
+  const speedFxMode: 'wind' | 'slipstream' | 'boost' | 'star' | 'bullet' = p1.starActive
+    ? 'star'
+    : isWarpMode
+      ? 'bullet'
       : p1.boosting
-        ? '#fb923c'
-        : '#7dd3fc';
-  const speedLines = [
-    [6, 10, 26, 28], [16, 4, 31, 25], [30, 2, 39, 22], [44, 0, 47, 20],
-    [58, 0, 54, 20], [72, 2, 62, 22], [86, 5, 70, 26], [96, 12, 76, 30],
-    [99, 26, 79, 38], [100, 44, 80, 47], [99, 62, 79, 57], [94, 78, 74, 66],
-    [84, 92, 68, 73], [70, 99, 60, 77], [54, 100, 52, 79], [36, 99, 44, 77],
-    [20, 94, 35, 72], [8, 84, 27, 67], [2, 68, 22, 59], [0, 50, 20, 50],
-    [1, 32, 21, 41], [4, 20, 24, 34],
-  ];
+        ? 'boost'
+        : p1.slipstream
+          ? 'slipstream'
+          : 'wind';
 
   return (
     <div className="pointer-events-none fixed inset-0 z-20 flex flex-col justify-between">
-      {/* Radial wind streaks & boost edge glow */}
-      {speedFxIntensity > 0.02 && (
-        <div
-          aria-hidden="true"
-          className="pointer-events-none fixed inset-0 z-0 transition-opacity duration-150"
-          style={{
-            opacity: speedFxIntensity,
-            background: `radial-gradient(ellipse at center, transparent 58%, ${speedFxColor}24 100%)`,
-          }}
-        >
-          <svg viewBox="0 0 100 100" preserveAspectRatio="none" className="h-full w-full">
-            {speedLines.map(([x1, y1, x2, y2], idx) => (
-              <line
-                key={idx}
-                x1={x1}
-                y1={y1}
-                x2={x2}
-                y2={y2}
-                stroke={idx % 3 === 0 ? '#ffffff' : speedFxColor}
-                strokeWidth={idx % 2 === 0 ? '0.45' : '0.28'}
-                strokeOpacity={idx % 3 === 0 ? 0.55 : 0.42}
-                strokeLinecap="round"
-              />
-            ))}
-          </svg>
-        </div>
-      )}
+      {/* Dynamic 60fps streaming radial speed lines & pulsing horizon edge glow */}
+      <SpeedLinesOverlay intensity={speedFxIntensity} mode={speedFxMode} />
 
       {/* Top Row — pure floating bold italic outlined HUD, NO opaque boxes! */}
       <div className="relative z-20 flex items-start justify-between gap-2 px-3 pb-1 sm:gap-3 sm:p-5 pt-safe">

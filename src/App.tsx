@@ -145,7 +145,7 @@ export default function App() {
       showApkStatus(
         {
           status: 'up-to-date',
-          message: 'Version navigateur : la MÀJ auto Wi-Fi est active sur l’APK Android.',
+          message: 'Version navigateur : la MÀJ auto Wi-Fi / 4G est active sur l’APK Android.',
           versionCode: 0,
           versionName: '',
         },
@@ -170,7 +170,7 @@ export default function App() {
         prev && prev.status === 'checking'
           ? {
               status: 'error',
-              message: 'Aucune réponse. Vérifiez votre Wi-Fi ou GitHub Releases.',
+              message: 'Aucune réponse. Vérifiez votre connexion (Wi-Fi / 4G) ou GitHub Releases.',
               versionCode: 0,
               versionName: '',
             }
