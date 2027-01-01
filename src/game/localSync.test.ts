@@ -57,6 +57,7 @@ test('parseSyncPacket validates room code, schema, and rejects malformed payload
   assert.ok(wheeliePacket && wheeliePacket.type === 'kart:state');
   assert.equal(wheeliePacket.wheelieAngle, 0.31);
   assert.equal(wheeliePacket.trickAnimTimer, 0.42);
+  assert.equal(parseSyncPacket(JSON.stringify({ ...wheeliePayload, fallen: true }), 'VOL404')?.type, 'kart:state');
   assert.equal(
     parseSyncPacket(JSON.stringify({ ...wheeliePayload, wheelieAngle: 2.5 }), 'VOL404'),
     null
