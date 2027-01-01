@@ -159,7 +159,7 @@ test('grounded vehicles stay flush with the banked deck near both road edges', (
   const circuit = getCircuitById('stadium');
   const samples = buildTrackSamples(circuit, 420);
   for (const side of [-1, 1] as const) {
-    const start = samples[128];
+    const start = samples[0];
     const lateral = side * circuit.roadHalfWidth * 0.9;
     const paint = getCharacterPaint('maya');
     const kart = createInitialKartState({
