@@ -157,6 +157,9 @@ test('nearest-track lookup projects onto the continuous road ribbon, including t
     assert.ok(Math.abs(near.t - (segmentIndex + alpha) / samples.length) < 0.000001);
     assert.ok(Math.abs(near.sample.y - y) < 0.000001, 'track height should interpolate continuously between road samples');
   }
+
+  const finishLine = findNearestTrackSample(samples, samples[0].x, samples[0].z, 0);
+  assert.ok(finishLine.t < 0.000001, 'the finish line must wrap to lap progress zero, not one');
 });
 
 test('banked road physics matches the rendered road cross-slope', () => {
