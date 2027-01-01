@@ -1034,8 +1034,8 @@ export function stepKartPhysics(
     !kart.fallen;
   kart.wheelieAngle = dampScalar(kart.wheelieAngle, wantsWheelie ? 0.31 : 0, wantsWheelie ? 8.5 : 11, dt);
 
-  // Visual pitch, roll, wheel spin & squash recovery (motos lean much deeper into turns!)
-  const leanMult = kart.category === 'moto' ? 2.6 : 1.0;
+  // Visual pitch, roll, wheel spin & squash recovery; motorcycles lean, but stay readable.
+  const leanMult = kart.category === 'moto' ? 1.8 : 1.0;
   const targetPitch = kart.grounded
     ? afterNear.sample.ty * Math.max(0, Math.min(1, kart.speed / 28)) * 0.7
     : Math.max(-0.4, Math.min(0.45, kart.vy * 0.035));
