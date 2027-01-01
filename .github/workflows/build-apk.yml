@@ -78,6 +78,7 @@ jobs:
           # Inject Bluetooth / Nearby / Update permissions, Nearby dep, update URL, and FileProvider cache-path
           python3 - <<'PY'
           import os
+          import re
           from pathlib import Path
 
           # 1. AndroidManifest.xml
@@ -121,6 +122,26 @@ jobs:
                   1,
               )
           gradle_path.write_text(gradle, encoding="utf-8")
+
+          # Use Google's mirror first to avoid Maven Central rate limits in CI.
+          mirror_url = "https://maven-central.storage-download.googleapis.com/maven2/"
+          mirror_added = False
+          for gradle_file in Path("android").rglob("*.gradle"):
+              gradle_text = gradle_file.read_text(encoding="utf-8")
+              if mirror_url in gradle_text:
+                  continue
+              updated_text, replacements = re.subn(
+                  r"(?m)^([ \t]*)mavenCentral\(\)[ \t]*$",
+                  lambda match: (
+                      f'{match.group(1)}maven {{ url "{mirror_url}" }}\n'
+                      f"{match.group(1)}mavenCentral()"
+                  ),
+                  gradle_text,
+              )
+              if replacements:
+                  gradle_file.write_text(updated_text, encoding="utf-8")
+                  mirror_added = True
+          assert mirror_added, "Could not add Maven Central mirror to generated Gradle files"
 
           # 3. strings.xml: inject exact GitHub Release update manifest URL for this repository
           repo = os.environ.get("GITHUB_REPOSITORY", "")
