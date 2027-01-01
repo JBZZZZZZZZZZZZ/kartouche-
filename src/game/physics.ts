@@ -250,8 +250,10 @@ export function createInitialKartState(params: {
 }): KartPhysicsState {
   const { startSample, row, colOffset } = params;
   const heading = computeTrackHeading(startSample);
-  const x = startSample.x - startSample.tx * (row * 5.6 + 2.8) + startSample.rx * colOffset;
-  const z = startSample.z - startSample.tz * (row * 5.6 + 2.8) + startSample.rz * colOffset;
+  // Keep a visible gap between rows so long kart bodies do not overlap on the starting grid.
+  const rowOffset = row * 6.6 + 3.3;
+  const x = startSample.x - startSample.tx * rowOffset + startSample.rx * colOffset;
+  const z = startSample.z - startSample.tz * rowOffset + startSample.rz * colOffset;
   const kartDef = getKartById(params.kartId);
   const stats = computeCombinedStats(params.kartId, params.characterId);
 
@@ -1384,16 +1386,45 @@ export function clampKartInsideGuardrail(
   circuit: CircuitDef
 ): boolean {
   if (kart.fallen || samples.length === 0) return false;
-  const near = findNearestTrackSample(samples, kart.x, kart.z, Math.floor(kart.trackT * samples.length));
-
+  let near = findNearestTrackSample(samples, kart.x, kart.z, Math.floor(kart.trackT * samples.length));
   const wallLimit = circuit.roadHalfWidth + GUARDRAIL_WALL_PAD;
-  if (near.distXZ <= wallLimit) return false;
+  const clamped = near.distXZ > wallLimit;
 
-  const sign = near.signedLateral >= 0 ? 1 : -1;
-  kart.x = near.sample.x + near.sample.rx * sign * wallLimit;
-  kart.z = near.sample.z + near.sample.rz * sign * wallLimit;
-  kart.lateralSpeed = -sign * Math.max(2.0, Math.abs(kart.lateralSpeed) * 0.4);
-  return true;
+  if (clamped) {
+    const sign = near.signedLateral >= 0 ? 1 : -1;
+    kart.x = near.sample.x + near.sample.rx * sign * wallLimit;
+    kart.z = near.sample.z + near.sample.rz * sign * wallLimit;
+    kart.lateralSpeed = -sign * Math.max(2.0, Math.abs(kart.lateralSpeed) * 0.4);
+    // Re-sample after positional correction; the old sample belonged to the pre-clamp point.
+    near = findNearestTrackSample(samples, kart.x, kart.z, near.index);
+  }
+
+  // Collision resolution can move a grounded kart after its vertical physics step.
+  // Refresh track-relative state and contact height immediately so the model cannot sink
+  // into a banked road or remain suspended over an off-road shoulder for an extra frame.
+  kart.trackT = near.t;
+  kart.distFromCenter = near.distXZ;
+  kart.onRoad = near.distXZ <= circuit.roadHalfWidth + 0.9;
+  kart.onIce = near.sample.isIce && kart.onRoad && kart.category !== 'hover';
+  kart.onMud = near.sample.isMud && kart.onRoad && kart.category !== 'hover';
+
+  if (
+    kart.grounded &&
+    kart.vehicleMode !== 'submerged' &&
+    kart.vehicleMode !== 'glide' &&
+    kart.vehicleMode !== 'cannon'
+  ) {
+    const edgeSide = near.signedLateral >= 0 ? 1 : -1;
+    const onRoadAfter = near.distXZ <= circuit.roadHalfWidth + 1.0;
+    const groundY = onRoadAfter
+      ? getTrackSurfaceHeight(near.sample, near.signedLateral, circuit.roadHalfWidth)
+      : getTrackSurfaceHeight(near.sample, edgeSide * circuit.roadHalfWidth, circuit.roadHalfWidth) +
+        sampleOffroadHeightOffset(near.distXZ, circuit.roadHalfWidth, near.sample, edgeSide, circuit.biome);
+    kart.y = groundY;
+    kart.vy = 0;
+  }
+
+  return clamped;
 }
 
 export function sortKartsByRank(karts: KartPhysicsState[]): KartPhysicsState[] {
