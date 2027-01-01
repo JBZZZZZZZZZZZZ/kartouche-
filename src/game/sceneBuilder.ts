@@ -2001,7 +2001,8 @@ export function buildCircuitScene(
   renderer: THREE.WebGLRenderer,
   circuit: CircuitDef,
   samples: TrackSample[],
-  isSoftwareGl: boolean
+  isSoftwareGl: boolean,
+  shadowMapResolution = 1024
 ): SceneAssets {
   scene.background = new THREE.Color(circuit.skyHorizon);
   // Minimal clear horizon fog — crisp azure clarity (NO dreary/foggy murk!)
@@ -2036,7 +2037,8 @@ export function buildCircuitScene(
   const sunLight = new THREE.DirectionalLight(circuit.sunColor, 1.85 * boost);
   sunLight.position.set(...circuit.sunPos);
   sunLight.castShadow = !isSoftwareGl;
-  sunLight.shadow.mapSize.set(1024, 1024);
+  const safeShadowMapResolution = Math.max(512, Math.min(shadowMapResolution, renderer.capabilities.maxTextureSize));
+  sunLight.shadow.mapSize.set(safeShadowMapResolution, safeShadowMapResolution);
   // Tight crisp dynamic shadow frustum centered around active kart (re-centered per frame in KartEngine)
   sunLight.shadow.camera.left = -68;
   sunLight.shadow.camera.right = 68;
