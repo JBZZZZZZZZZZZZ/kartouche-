@@ -16,6 +16,7 @@ import {
   getTrackBankAngle,
   normalizeAngleDiff,
   getTrackSurfaceHeight,
+  interpolateTrackSampleAtT,
   sampleTrackAtT,
 } from './trackMath';
 import { CUPS, MAX_RACE_COINS } from './catalog';
@@ -160,6 +161,73 @@ test('nearest-track lookup projects onto the continuous road ribbon, including t
 
   const finishLine = findNearestTrackSample(samples, samples[0].x, samples[0].z, 0);
   assert.ok(finishLine.t < 0.000001, 'the finish line must wrap to lap progress zero, not one');
+});
+
+test('continuous track interpolation keeps position, tangent and banking smooth across the lap seam', () => {
+  const circuit = getCircuitById('stadium');
+  const samples = buildTrackSamples(circuit, 420);
+  const index = 178;
+  const alpha = 0.42;
+  const a = samples[index];
+  const b = samples[index + 1];
+  const interpolated = interpolateTrackSampleAtT(samples, (index + alpha) / samples.length);
+
+  assert.ok(Math.abs(interpolated.x - (a.x + (b.x - a.x) * alpha)) < 0.000001);
+  assert.ok(Math.abs(interpolated.y - (a.y + (b.y - a.y) * alpha)) < 0.000001);
+  assert.ok(Math.abs(interpolated.bank - (a.bank + (b.bank - a.bank) * alpha)) < 0.000001);
+  assert.ok(Math.abs(Math.hypot(interpolated.tx, interpolated.ty, interpolated.tz) - 1) < 0.000001);
+  assert.ok(Math.abs(Math.hypot(interpolated.rx, interpolated.rz) - 1) < 0.000001);
+
+  const seam = interpolateTrackSampleAtT(samples, 0.999);
+  assert.ok(seam.t > 0.998);
+  assert.ok(seam.t < 1);
+  assert.ok(Number.isFinite(seam.x) && Number.isFinite(seam.y) && Number.isFinite(seam.z));
+});
+
+test('starting grid leaves clearance between adjacent columns and rows', () => {
+  const samples = buildTrackSamples(getCircuitById('stadium'), 420);
+  const start = samples[0];
+  const paint = getCharacterPaint('maya');
+  const makeGridKart = (id: number, row: number, colOffset: number) => createInitialKartState({
+    id, name: `Grid ${id + 1}`, isHuman: true, playerSlot: id, characterId: 'maya',
+    personality: 'line', kartId: 'falcon', paintHex: paint.hex, accentHex: paint.accentHex,
+    startSample: start, row, colOffset,
+  });
+  const leftFront = makeGridKart(0, 0, -3.2);
+  const rightFront = makeGridKart(1, 0, 3.2);
+  const leftRear = makeGridKart(2, 1, -3.2);
+
+  assert.ok(Math.hypot(rightFront.x - leftFront.x, rightFront.z - leftFront.z) >= 6.39);
+  assert.ok(Math.hypot(leftRear.x - leftFront.x, leftRear.z - leftFront.z) >= 6.59);
+});
+
+test('guardrail correction immediately refreshes a grounded kart height on banked off-road terrain', () => {
+  const circuit = getCircuitById('stadium');
+  const samples = buildTrackSamples(circuit, 420);
+  const start = samples[24];
+  const paint = getCharacterPaint('maya');
+  const kart = createInitialKartState({
+    id: 33, name: 'Kart bord de piste', isHuman: true, playerSlot: 0, characterId: 'maya',
+    personality: 'line', kartId: 'falcon', paintHex: paint.hex, accentHex: paint.accentHex,
+    startSample: start, row: 0, colOffset: 0,
+  });
+  const wallLimit = circuit.roadHalfWidth + GUARDRAIL_WALL_PAD;
+  kart.x = start.x + start.rx * (wallLimit + 1.0);
+  kart.z = start.z + start.rz * (wallLimit + 1.0);
+  kart.y = 42;
+  kart.vy = 0;
+  kart.grounded = true;
+  kart.trackT = start.t;
+
+  assert.equal(clampKartInsideGuardrail(kart, samples, circuit), true);
+  const near = findNearestTrackSample(samples, kart.x, kart.z, Math.floor(kart.trackT * samples.length));
+  const edgeSide = near.signedLateral >= 0 ? 1 : -1;
+  const expectedY = getTrackSurfaceHeight(near.sample, edgeSide * circuit.roadHalfWidth, circuit.roadHalfWidth) +
+    sampleOffroadHeightOffset(near.distXZ, circuit.roadHalfWidth, near.sample, edgeSide, circuit.biome);
+
+  assert.ok(Math.abs(kart.y - expectedY) < 0.0001, 'a grounded kart should sit on its corrected shoulder height immediately');
+  assert.equal(kart.vy, 0);
+  assert.ok(Math.abs(kart.trackT - near.t) < 0.000001);
 });
 
 test('banked road physics matches the rendered road cross-slope', () => {
