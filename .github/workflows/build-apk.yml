@@ -2,7 +2,7 @@ name: Build Android APK (Kartouche)
 
 on:
   push:
-    branches: [main, master]
+    branches: [main, master, fix/gameplay-video-review]
   workflow_dispatch:
 
 permissions:
