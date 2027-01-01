@@ -2429,6 +2429,7 @@ export class KartEngine {
         k.boostTimer = rp.boosting ? Math.max(k.boostTimer, 0.15) : Math.max(0, k.boostTimer - dt);
         k.wheelieAngle = typeof rp.wheelieAngle === 'number' ? rp.wheelieAngle : k.wheelieAngle * Math.max(0, 1 - dt * 8);
         k.trickAnimTimer = typeof rp.trickAnimTimer === 'number' ? rp.trickAnimTimer : Math.max(0, k.trickAnimTimer - dt * 2.5);
+        if (typeof rp.fallen === 'boolean') k.fallen = rp.fallen;
         k.starTimer = rp.starActive ? Math.max(k.starTimer, 0.2) : Math.max(0, k.starTimer - dt);
         k.bulletTimer = rp.bulletActive ? Math.max(k.bulletTimer, 0.2) : Math.max(0, k.bulletTimer - dt);
         k.freezeTimer = rp.frozen ? Math.max(k.freezeTimer, 0.2) : Math.max(0, k.freezeTimer - dt);
@@ -2847,6 +2848,7 @@ export class KartEngine {
           boosting: lk.boostTimer > 0,
           wheelieAngle: Number(lk.wheelieAngle.toFixed(3)),
           trickAnimTimer: Number(lk.trickAnimTimer.toFixed(3)),
+          fallen: lk.fallen,
           lap: lk.lap,
           coins: lk.coins,
           battleBalloons: lk.battleBalloons,
