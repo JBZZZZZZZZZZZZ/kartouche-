@@ -76,7 +76,7 @@ export function getTrackSurfaceHeight(
 ): number {
   const halfWidth = Math.max(0.001, roadHalfWidth);
   const lateralRatio = Math.max(-1, Math.min(1, signedLateral / halfWidth));
-  return sample.y + 0.08 + lateralRatio * Math.tan(getTrackBankAngle(sample)) * halfWidth;
+  return sample.y + 0.08 + lateralRatio * Math.sin(getTrackBankAngle(sample)) * halfWidth * 0.45;
 }
 
 function getCircuitReliefPhase(circuitId: string): number {
