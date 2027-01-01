@@ -439,6 +439,7 @@ export interface KartPhysicsState {
   onIce: boolean;
   onMud: boolean;
   wrongWay: boolean;
+  wrongWayTimer?: number; // sustained reverse-direction duration, avoiding transient false positives
   fallen: boolean;          // true when kart dropped off track / outside safe margin
   recoverTimer: number;     // active recovery lift animation seconds remaining
   invulnTimer: number;      // brief post-recovery blink protection
