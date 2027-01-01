@@ -97,7 +97,7 @@ test('characters are purely cosmetic while vehicles differentiate heavy tanks fr
   assert.ok(lightMoto.drift > heavyTank.drift + 2);
 });
 
-test('mass-weighted collision pushes light moto farther than heavy quad', () => {
+test('mass-weighted collision locks heavy kart, swerves light kart by weight diff, and never slows either', () => {
   const circuit = getCircuitById('stadium');
   const samples = buildTrackSamples(circuit, 240);
   const quad = createInitialKartState({
@@ -110,18 +110,119 @@ test('mass-weighted collision pushes light moto farther than heavy quad', () => 
     personality: 'drift', kartId: 'viper-moto', paintHex: '#22d3ee', accentHex: '#fff',
     startSample: samples[10], row: 0, colOffset: 0,
   });
+  quad.heading = 0;
+  moto.heading = 0;
+  quad.speed = 38;
+  moto.speed = 36;
   quad.x = samples[10].x;
   quad.z = samples[10].z;
   moto.x = quad.x + 0.8;
   moto.z = quad.z;
-  const qStart = quad.x;
-  const mStart = moto.x;
+  const qStartX = quad.x;
+  const qStartZ = quad.z;
+  const mStartX = moto.x;
 
   const hits = resolveKartCollisions([quad, moto]);
   assert.equal(hits.length, 1);
-  const quadDelta = Math.abs(quad.x - qStart);
-  const motoDelta = Math.abs(moto.x - mStart);
-  assert.ok(motoDelta > quadDelta * 2, `Moto should move farther (${motoDelta.toFixed(2)} vs ${quadDelta.toFixed(2)})`);
+  assert.equal(quad.x, qStartX, 'Heavier kart must not move on X');
+  assert.equal(quad.z, qStartZ, 'Heavier kart must not move on Z');
+  assert.equal(quad.speed, 38, 'Heavier kart must not slow down');
+  assert.equal(moto.speed, 36, 'Lighter kart must not slow down');
+  const motoDeltaLarge = Math.abs(moto.x - mStartX);
+  assert.ok(motoDeltaLarge > 1.8, `Light moto must swerve sharply (${motoDeltaLarge.toFixed(2)})`);
+  assert.ok(Math.abs(moto.lateralSpeed) >= 13, `Light moto should gain strong lateral swerve (${moto.lateralSpeed.toFixed(2)})`);
+
+  // Smaller weight difference (Kart 7 vs Buggy 6) produces a noticeably smaller swerve
+  const kart = createInitialKartState({
+    id: 2, name: 'Maya', isHuman: true, playerSlot: 0, characterId: 'maya',
+    personality: 'line', kartId: 'falcon', paintHex: '#f5a623', accentHex: '#fff',
+    startSample: samples[10], row: 0, colOffset: 0,
+  });
+  const buggy = createInitialKartState({
+    id: 3, name: 'Sam', isHuman: true, playerSlot: 1, characterId: 'sam',
+    personality: 'line', kartId: 'dune-buggy', paintHex: '#22d3ee', accentHex: '#fff',
+    startSample: samples[10], row: 0, colOffset: 0,
+  });
+  kart.heading = 0;
+  buggy.heading = 0;
+  kart.speed = 34;
+  buggy.speed = 34;
+  kart.x = samples[10].x;
+  kart.z = samples[10].z;
+  buggy.x = kart.x + 0.8;
+  buggy.z = kart.z;
+  const kStartX = kart.x;
+  const bStartX = buggy.x;
+
+  resolveKartCollisions([kart, buggy]);
+  assert.equal(kart.x, kStartX, 'Slightly heavier kart must still not budge');
+  assert.equal(kart.speed, 34);
+  assert.equal(buggy.speed, 34);
+  const buggyDeltaSmall = Math.abs(buggy.x - bStartX);
+  assert.ok(
+    motoDeltaLarge > buggyDeltaSmall,
+    `Larger weight diff must push farther (${motoDeltaLarge.toFixed(2)} vs ${buggyDeltaSmall.toFixed(2)})`
+  );
+  assert.ok(
+    Math.abs(moto.lateralSpeed) > Math.abs(buggy.lateralSpeed),
+    `Larger weight diff must cause stronger swerve (${moto.lateralSpeed.toFixed(2)} vs ${buggy.lateralSpeed.toFixed(2)})`
+  );
+});
+
+test('bullet bill knocks over every kart in its path without deviating or slowing', () => {
+  const circuit = getCircuitById('stadium');
+  const samples = buildTrackSamples(circuit, 240);
+  const rocket = createInitialKartState({
+    id: 0, name: 'P1', isHuman: true, playerSlot: 0, characterId: 'zoe',
+    personality: 'line', kartId: 'viper-moto', paintHex: '#f5a623', accentHex: '#fff',
+    startSample: samples[10], row: 0, colOffset: 0,
+  });
+  const shielded = createInitialKartState({
+    id: 1, name: 'Heavy', isHuman: false, playerSlot: -1, characterId: 'rex',
+    personality: 'aggressive', kartId: 'titan-quad', paintHex: '#ef4444', accentHex: '#fff',
+    startSample: samples[10], row: 0, colOffset: 0,
+  });
+  const recovering = createInitialKartState({
+    id: 2, name: 'Center', isHuman: false, playerSlot: -1, characterId: 'maya',
+    personality: 'line', kartId: 'falcon', paintHex: '#22d3ee', accentHex: '#fff',
+    startSample: samples[10], row: 0, colOffset: 0,
+  });
+
+  rocket.heading = 0;
+  rocket.bulletTimer = 3.0;
+  rocket.speed = 66;
+  rocket.x = samples[10].x;
+  rocket.z = samples[10].z;
+
+  // Heavy shielded rival right beside the rocket (pushed left since heading=0 -> right vector is +X? check!)
+  shielded.x = rocket.x - 1.1;
+  shielded.z = rocket.z;
+  shielded.shieldTimer = 4.0;
+  shielded.invulnTimer = 1.0;
+
+  // Dead-center overlapping rival with invulnTimer (id=2 even -> pushed opposite side)
+  recovering.x = rocket.x;
+  recovering.z = rocket.z;
+  recovering.invulnTimer = 1.5;
+
+  const rStartX = rocket.x;
+  const rStartZ = rocket.z;
+  const hits = resolveKartCollisions([rocket, shielded, recovering]);
+
+  assert.equal(hits.length, 2);
+  assert.equal(rocket.x, rStartX, 'Rocket must not move laterally');
+  assert.equal(rocket.z, rStartZ, 'Rocket must not move longitudinally');
+  assert.equal(rocket.speed, 66, 'Rocket must not lose speed');
+  assert.equal(rocket.lateralSpeed, 0, 'Rocket must keep zero lateral drift');
+
+  assert.ok(shielded.spinoutTimer >= 1.3, 'Shielded heavy rival must be spun out');
+  assert.equal(shielded.shieldTimer, 0, 'Bullet Bill must shatter shield');
+  assert.ok(shielded.vy >= 7, 'Rival must be launched upward');
+  assert.ok(Math.abs(shielded.x - rocket.x) >= 4.0, 'Rival must be cleared out of rocket path');
+
+  assert.ok(recovering.spinoutTimer >= 1.3, 'Dead-center recovering rival must also be knocked over');
+  assert.ok(Math.abs(recovering.x - rocket.x) >= 4.0, 'Dead-center rival must be blasted aside');
+  assert.equal(rocket.itemsHitCount, 2);
 });
 
 test('recover-to-track lifts a fallen kart back onto the road centerline cleanly', () => {

@@ -17,6 +17,17 @@ import {
 } from './game/apkUpdate';
 import { ENGINE_CLASSES, getCircuitById, getCupById } from './game/catalog';
 import { KartEngine } from './game/KartEngine';
+import {
+  advanceHostToSplitChoice,
+  applyDeviceChoice,
+  applyPlayerUpdate,
+  buildCareerFromLiveRoom,
+  createInitialLiveRoom,
+  removeLiveDevice,
+  returnLiveRoomToModeSelect,
+  setLiveModeSettings,
+  upsertLiveDevice,
+} from './game/liveRoom';
 import { LocalSyncClient, type LocalSyncSnapshot } from './game/localSync';
 import { evaluateNewAchievements, loadCareer, MEDAL_ORDER, saveCareer, unlockKart } from './game/save';
 import { allocateDevices } from './game/trackMath';
@@ -29,6 +40,8 @@ import type {
   GameMode,
   GameScreenState,
   GhostSample,
+  LiveLobbyMode,
+  LiveRoomState,
   MinimapPoint,
   MinimapRacer,
   MultiDeviceConfig,
@@ -39,10 +52,11 @@ import type {
 } from './game/types';
 import { GameHud } from './components/GameHud';
 import { GarageModal } from './components/GarageModal';
+import { LiveLobbyScreen } from './components/LiveLobbyScreen';
 import { MultiDeviceModal } from './components/MultiDeviceModal';
 import { PreRaceSelectModal } from './components/PreRaceSelectModal';
 import { RecordsModal } from './components/RecordsModal';
-import { PauseModal, ResultsModal } from './components/StatusModal';
+import { FinishCelebrationOverlay, PauseModal, ResultsModal } from './components/StatusModal';
 import { TitleOverlay } from './components/TitleOverlay';
 
 const CAMERA_CYCLE: CameraMode[] = ['dynamic', 'close', 'high'];
@@ -68,8 +82,12 @@ export default function App() {
   const [apkStatus, setApkStatus] = useState<ApkUpdateState | null>(null);
   const apkStatusTimerRef = useRef<number | null>(null);
   const [syncSnap, setSyncSnap] = useState<LocalSyncSnapshot>(() => syncClient.getSnapshot());
+  const [liveRoom, setLiveRoom] = useState<LiveRoomState | null>(null);
+  const liveRoomRef = useRef<LiveRoomState | null>(null);
+  liveRoomRef.current = liveRoom;
   const peerDeviceMapRef = useRef<Record<string, number>>({});
   const applyingRemoteLobbyRef = useRef(false);
+  const launchingLiveRaceRef = useRef(false);
 
   const showApkStatus = useCallback((next: ApkUpdateState, autoClearMs?: number) => {
     if (apkStatusTimerRef.current !== null) {
@@ -171,6 +189,16 @@ export default function App() {
     Record<string, { name: string; paintHex: string; points: number; isHuman: boolean }>
   >({});
   const [summary, setSummary] = useState<RaceSummary | null>(null);
+  const [finishCelebration, setFinishCelebration] = useState(false);
+  const finishTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (finishTimerRef.current !== null) {
+        window.clearTimeout(finishTimerRef.current);
+      }
+    };
+  }, []);
 
   const careerRef = useRef(career);
   careerRef.current = career;
@@ -282,7 +310,7 @@ export default function App() {
     nextCareer = achRes.updated;
     setCareer(nextCareer);
 
-    setSummary({
+    const nextSummary: RaceSummary = {
       mode: currentMode,
       battleVariant: currentMode === 'battle' ? c.battleVariant : undefined,
       circuitId: circuit.id,
@@ -298,8 +326,20 @@ export default function App() {
       cupStandings,
       cupComplete,
       cupName,
-    });
+    };
+    setSummary(nextSummary);
+    setFinishCelebration(true);
     setScreen('gameover');
+    if (finishTimerRef.current !== null) {
+      window.clearTimeout(finishTimerRef.current);
+    }
+    finishTimerRef.current = window.setTimeout(() => {
+      finishTimerRef.current = null;
+      setFinishCelebration(false);
+      if (cupComplete && cupStandings && cupStandings.length > 0) {
+        engineRef.current?.showGrandPrixPodium(cupStandings.slice(0, 3));
+      }
+    }, 2400);
   }, []);
 
   useEffect(() => {
@@ -347,6 +387,205 @@ export default function App() {
     };
   }, [syncClient]);
 
+  const broadcastLiveRoom = useCallback(
+    (room: LiveRoomState, reliable = true) => {
+      const snap = syncClient.getSnapshot();
+      if (!snap.sessionActive || snap.role !== 'host') return;
+      const pkt = {
+        type: 'live:state' as const,
+        roomCode: syncClient.getRoomCode(),
+        senderId: syncClient.getLocalPeerId(),
+        seq: syncClient.nextSeq(),
+        room,
+      };
+      if (reliable) {
+        syncClient.sendReliable(pkt, 2, 140);
+      } else {
+        syncClient.send(pkt);
+      }
+    },
+    [syncClient]
+  );
+
+  const commitHostLiveRoom = useCallback(
+    (nextRoom: LiveRoomState, reliable = true) => {
+      liveRoomRef.current = nextRoom;
+      setLiveRoom(nextRoom);
+      broadcastLiveRoom(nextRoom, reliable);
+    },
+    [broadcastLiveRoom]
+  );
+
+  const launchLiveRaceFromHost = useCallback(
+    (room: LiveRoomState, overrideCircuit?: string, resetGp = true) => {
+      const engine = engineRef.current;
+      if (!engine || launchingLiveRaceRef.current) return;
+      launchingLiveRaceRef.current = true;
+      window.setTimeout(() => {
+        launchingLiveRaceRef.current = false;
+      }, 900);
+
+      const m: GameMode = room.mode;
+      let targetCircuit = overrideCircuit ?? room.circuitId;
+      if (m === 'grand-prix' && resetGp) {
+        const cup = getCupById(room.selectedCupId);
+        targetCircuit = cup.circuitIds[0];
+        setGpIndex(0);
+        setGpPoints({});
+      }
+      const racingRoom: LiveRoomState = {
+        ...room,
+        version: room.version + 1,
+        circuitId: targetCircuit,
+        phase: 'racing',
+        updatedAtMs: Date.now(),
+      };
+      const launchCareer = buildCareerFromLiveRoom(careerRef.current, racingRoom, syncClient.getLocalPeerId());
+      const laps = m === 'grand-prix' ? 3 : racingRoom.lapsCount;
+      const startAtEpochMs = Date.now() + 950;
+
+      careerRef.current = launchCareer;
+      setCareer(launchCareer);
+      setMode(m);
+      liveRoomRef.current = racingRoom;
+      setLiveRoom(racingRoom);
+      activeCircuitIdRef.current = targetCircuit;
+      if (finishTimerRef.current !== null) {
+        window.clearTimeout(finishTimerRef.current);
+        finishTimerRef.current = null;
+      }
+      setFinishCelebration(false);
+      setSummary(null);
+      setShowGarage(false);
+      setShowMultiDevice(false);
+      setShowRecords(false);
+      setShowPreRaceSelect(false);
+      if (document.activeElement instanceof HTMLElement) {
+        document.activeElement.blur();
+      }
+
+      const startDelayMs = Math.max(0, startAtEpochMs - Date.now());
+      engine.startRace(
+        targetCircuit,
+        m,
+        launchCareer.engineClass,
+        laps,
+        launchCareer,
+        launchCareer.battleVariant,
+        startDelayMs
+      );
+      setScreen('playing');
+
+      const raceId = `${syncClient.getLocalPeerId()}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+      const peerDeviceMap: Record<string, number> = {};
+      racingRoom.devices.forEach((d) => {
+        peerDeviceMap[d.peerId] = d.deviceIndex;
+      });
+      syncClient.sendReliable(
+        {
+          type: 'race:start',
+          roomCode: syncClient.getRoomCode(),
+          senderId: syncClient.getLocalPeerId(),
+          seq: syncClient.nextSeq(),
+          raceId,
+          circuitId: targetCircuit,
+          selectedCupId: racingRoom.selectedCupId,
+          mode: m,
+          battleVariant: m === 'battle' ? racingRoom.battleVariant : undefined,
+          engineClass: racingRoom.engineClass,
+          lapsCount: laps,
+          startAtEpochMs,
+          multiDevice: launchCareer.multiDevice,
+          players: launchCareer.players,
+          peerDeviceMap,
+          liveRoom: racingRoom,
+        },
+        3,
+        140
+      );
+    },
+    [syncClient]
+  );
+
+  // Also keep host liveRoom synced with peers joining/leaving at the native level
+  useEffect(() => {
+    if (syncSnap.role !== 'host' || !syncSnap.sessionActive) return;
+    if (!liveRoomRef.current) {
+      const c = careerRef.current;
+      const defaultMode: LiveLobbyMode =
+        modeRef.current === 'battle' || modeRef.current === 'single' ? modeRef.current : 'grand-prix';
+      const initial = createInitialLiveRoom(
+        syncClient.getRoomCode(),
+        syncClient.getLocalPeerId(),
+        c.players[0]?.name || 'Hôte',
+        {
+          mode: defaultMode,
+          battleVariant: c.battleVariant,
+          selectedCupId: c.selectedCupId,
+          circuitId: c.selectedCircuitId,
+          engineClass: c.engineClass,
+          lapsCount: c.lapsCount,
+        }
+      );
+      liveRoomRef.current = initial;
+      setLiveRoom(initial);
+    }
+    const cur = liveRoomRef.current;
+    if (!cur) return;
+    let updated = cur;
+    for (const peer of syncSnap.peers) {
+      updated = upsertLiveDevice(updated, peer.peerId, peer.name, false, Date.now(), careerRef.current.players);
+    }
+    // Remove peers that disappeared from peer list once disconnected cleanly
+    const activeIds = new Set<string>([syncClient.getLocalPeerId(), ...syncSnap.peers.map((p) => p.peerId)]);
+    if (syncSnap.peers.length === 0 && syncSnap.nativePeerCount === 0 && cur.devices.length > 1) {
+      for (const dev of cur.devices) {
+        if (!activeIds.has(dev.peerId)) {
+          updated = removeLiveDevice(updated, dev.peerId);
+        }
+      }
+    }
+    if (updated !== cur) {
+      commitHostLiveRoom(updated, true);
+    }
+  }, [commitHostLiveRoom, syncClient, syncSnap.nativePeerCount, syncSnap.peers, syncSnap.role, syncSnap.sessionActive]);
+
+  // Debug/preview support: allow inspecting live lobby views via URL query (?livelobby=host|guest|split|players)
+  useEffect(() => {
+    const q = new URLSearchParams(window.location.search).get('livelobby');
+    if (!q) return;
+    const c = careerRef.current;
+    const hostId = q === 'guest' ? 'dev_host_preview' : syncClient.getLocalPeerId();
+    const myId = syncClient.getLocalPeerId();
+    let room = createInitialLiveRoom(c.multiDevice.roomCode, hostId, q === 'guest' ? 'Marie' : c.players[0]?.name || 'Léo', {
+      mode: 'grand-prix',
+      battleVariant: c.battleVariant,
+      selectedCupId: c.selectedCupId,
+      circuitId: c.selectedCircuitId,
+      engineClass: c.engineClass,
+      lapsCount: c.lapsCount,
+    });
+    room = upsertLiveDevice(room, q === 'guest' ? myId : 'dev_guest_2', q === 'guest' ? c.players[0]?.name || 'Alex' : 'Alex', false, Date.now(), c.players);
+    room = upsertLiveDevice(room, 'dev_guest_3', 'Sam', false, Date.now(), c.players);
+    if (q === 'split') {
+      room = advanceHostToSplitChoice(room);
+      room = applyDeviceChoice(room, 'dev_guest_2', 2, true, c.players).room;
+    } else if (q === 'players') {
+      room = advanceHostToSplitChoice(room);
+      room = applyDeviceChoice(room, hostId, 1, true, c.players).room;
+      room = applyDeviceChoice(room, 'dev_guest_2', 1, true, c.players).room;
+      room = applyDeviceChoice(room, 'dev_guest_3', 1, true, c.players).room;
+      room = applyPlayerUpdate(room, 'dev_guest_2', 0, { ready: true }).room;
+    }
+    liveRoomRef.current = room;
+    setLiveRoom(room);
+    if (room.phase === 'player-select') {
+      const nextCareer = buildCareerFromLiveRoom(c, room, myId);
+      setCareer(nextCareer);
+      setShowPreRaceSelect(true);
+    }
+  }, [syncClient]);
+
   const buildPeerDeviceMap = useCallback((hostDeviceIndex: number): Record<string, number> => {
     const map: Record<string, number> = { [syncClient.getLocalPeerId()]: hostDeviceIndex };
     const used = new Set<number>([hostDeviceIndex]);
@@ -367,6 +606,7 @@ export default function App() {
   const broadcastLobbyConfig = useCallback((c: CareerSave, m: GameMode, reliable = false) => {
     const snap = syncClient.getSnapshot();
     if (!snap.connected || snap.role !== 'host') return;
+    if (liveRoomRef.current) return; // Managed by live:state in live lobby mode
     const peerDeviceMap = buildPeerDeviceMap(c.multiDevice.myDeviceIndex);
     const pkt = {
       type: 'lobby:config' as const,
@@ -390,14 +630,15 @@ export default function App() {
     }
   }, [buildPeerDeviceMap, syncClient]);
 
-  // Host automatically pushes lobby settings whenever they change on the title screen
+  // Host automatically pushes legacy lobby settings only when NOT inside LiveLobbyScreen
   useEffect(() => {
-    if (screen !== 'title' || applyingRemoteLobbyRef.current) return;
+    if (screen !== 'title' || applyingRemoteLobbyRef.current || liveRoom) return;
     if (!syncSnap.connected || syncSnap.role !== 'host') return;
     broadcastLobbyConfig(career, mode, false);
   }, [
     broadcastLobbyConfig,
     career,
+    liveRoom,
     mode,
     screen,
     syncSnap.connected,
@@ -438,6 +679,11 @@ export default function App() {
 
     activeCircuitIdRef.current = targetCircuit;
     const laps = m === 'grand-prix' || m === 'time-trial' ? 3 : c.lapsCount;
+    if (finishTimerRef.current !== null) {
+      window.clearTimeout(finishTimerRef.current);
+      finishTimerRef.current = null;
+    }
+    setFinishCelebration(false);
     setSummary(null);
     setShowGarage(false);
     setShowMultiDevice(false);
@@ -498,7 +744,124 @@ export default function App() {
     const unsub = syncClient.onPacket((pkt) => {
       const snap = syncClient.getSnapshot();
 
-      // Host: when a new guest sends peer:hello, assign unique device slot, apply guest name & push lobby config
+      // === LIVE ROOM AUTHORITATIVE PROTOCOL ===
+      if (pkt.type === 'live:state' && snap.role === 'guest') {
+        const incoming = pkt.room;
+        const prev = liveRoomRef.current;
+        if (prev && incoming.roomCode === prev.roomCode && incoming.version < prev.version) {
+          return;
+        }
+        liveRoomRef.current = incoming;
+        setLiveRoom(incoming);
+        setShowMultiDevice(false);
+
+        const nextCareer = buildCareerFromLiveRoom(
+          careerRef.current,
+          incoming,
+          syncClient.getLocalPeerId()
+        );
+        careerRef.current = nextCareer;
+        setCareer(nextCareer);
+        setMode(incoming.mode);
+
+        if (incoming.phase === 'mode-select' || incoming.phase === 'split-choice') {
+          setShowPreRaceSelect(false);
+          if (screenRef.current !== 'title') {
+            setFinishCelebration(false);
+            setSummary(null);
+            setScreen('title');
+            engineRef.current?.loadCircuit(incoming.circuitId, 'title', nextCareer, { mode: incoming.mode });
+          } else {
+            engineRef.current?.loadCircuit(incoming.circuitId, 'title', nextCareer, { mode: incoming.mode });
+          }
+        } else if (incoming.phase === 'player-select') {
+          setShowPreRaceSelect(true);
+        }
+        return;
+      }
+
+      if (pkt.type === 'live:device-choice' && snap.role === 'host') {
+        const cur = liveRoomRef.current;
+        if (!cur) return;
+        const withDev = upsertLiveDevice(
+          cur,
+          pkt.senderId,
+          pkt.label || 'Invité',
+          false,
+          Date.now(),
+          careerRef.current.players
+        );
+        const { room: nextRoom, advancedToPlayerSelect } = applyDeviceChoice(
+          withDev,
+          pkt.senderId,
+          pkt.splitCount,
+          pkt.confirmed,
+          careerRef.current.players
+        );
+        commitHostLiveRoom(nextRoom, true);
+        if (advancedToPlayerSelect) {
+          const nextCareer = buildCareerFromLiveRoom(careerRef.current, nextRoom, syncClient.getLocalPeerId());
+          careerRef.current = nextCareer;
+          setCareer(nextCareer);
+          setShowPreRaceSelect(true);
+        }
+        return;
+      }
+
+      if (pkt.type === 'live:player-update' && snap.role === 'host') {
+        const cur = liveRoomRef.current;
+        if (!cur) return;
+        const { room: nextRoom, allReady } = applyPlayerUpdate(
+          cur,
+          pkt.senderId,
+          pkt.localIndex,
+          {
+            name: pkt.name,
+            characterId: pkt.characterId,
+            kartId: pkt.kartId,
+            ready: pkt.ready,
+          }
+        );
+        commitHostLiveRoom(nextRoom, true);
+        if (allReady) {
+          launchLiveRaceFromHost(nextRoom, nextRoom.circuitId, true);
+        }
+        return;
+      }
+
+      // Host: when a peer says hello, register in liveRoom & broadcast live:state immediately
+      if (pkt.type === 'peer:hello' && snap.role === 'host') {
+        const cur = liveRoomRef.current;
+        if (cur) {
+          const nextRoom = upsertLiveDevice(
+            cur,
+            pkt.senderId,
+            pkt.name || 'Invité',
+            false,
+            Date.now(),
+            careerRef.current.players
+          );
+          if (nextRoom !== cur) {
+            commitHostLiveRoom(nextRoom, true);
+          } else {
+            broadcastLiveRoom(cur, false);
+          }
+          return;
+        }
+      }
+
+      if (pkt.type === 'peer:leave' && snap.role === 'host') {
+        const cur = liveRoomRef.current;
+        if (cur) {
+          const nextRoom = removeLiveDevice(cur, pkt.senderId);
+          if (nextRoom !== cur) {
+            commitHostLiveRoom(nextRoom, true);
+          }
+        }
+        return;
+      }
+
+      // Legacy fallback: host pushes lobby:config if liveRoom isn't active
       if (pkt.type === 'peer:hello' && snap.role === 'host') {
         const c = careerRef.current;
         const peerMap = buildPeerDeviceMap(c.multiDevice.myDeviceIndex);
@@ -538,8 +901,7 @@ export default function App() {
         return;
       }
 
-      // Guest: keep lobby settings, device numbering, and player profiles synced with host (preserving own edited pseudo!)
-      if (pkt.type === 'lobby:config' && snap.role === 'guest') {
+      if (pkt.type === 'lobby:config' && snap.role === 'guest' && !liveRoomRef.current) {
         const myId = syncClient.getLocalPeerId();
         const prevCareer = careerRef.current;
         const prevSeat = prevCareer.multiDevice.devices[prevCareer.multiDevice.myDeviceIndex] ?? prevCareer.multiDevice.devices[0];
@@ -593,50 +955,88 @@ export default function App() {
       const engine = engineRef.current;
       if (!engine) return;
       const myId = syncClient.getLocalPeerId();
-      const baseMd = pkt.multiDevice ?? careerRef.current.multiDevice;
-      const assignedIdx = pkt.peerDeviceMap?.[myId];
-      const nextMd: MultiDeviceConfig = {
-        ...baseMd,
-        myDeviceIndex:
-          assignedIdx !== undefined
-            ? Math.max(0, Math.min(baseMd.devices.length - 1, assignedIdx))
-            : Math.max(0, Math.min(baseMd.devices.length - 1, careerRef.current.multiDevice.myDeviceIndex)),
-      };
-      const nextCareer: CareerSave = {
-        ...careerRef.current,
-        selectedCupId: pkt.selectedCupId ?? careerRef.current.selectedCupId,
-        selectedCircuitId: pkt.circuitId,
-        engineClass: pkt.engineClass,
-        lapsCount: pkt.lapsCount,
-        battleVariant: pkt.battleVariant ?? careerRef.current.battleVariant,
-        multiDevice: nextMd,
-        players: pkt.players && pkt.players.length > 0 ? pkt.players : careerRef.current.players,
-      };
+      if (pkt.liveRoom) {
+        liveRoomRef.current = pkt.liveRoom;
+        setLiveRoom(pkt.liveRoom);
+      }
+      const nextCareer: CareerSave = pkt.liveRoom
+        ? buildCareerFromLiveRoom(careerRef.current, pkt.liveRoom, myId)
+        : (() => {
+            const baseMd = pkt.multiDevice ?? careerRef.current.multiDevice;
+            const assignedIdx = pkt.peerDeviceMap?.[myId];
+            const nextMd: MultiDeviceConfig = {
+              ...baseMd,
+              myDeviceIndex:
+                assignedIdx !== undefined
+                  ? Math.max(0, Math.min(baseMd.devices.length - 1, assignedIdx))
+                  : Math.max(0, Math.min(baseMd.devices.length - 1, careerRef.current.multiDevice.myDeviceIndex)),
+            };
+            return {
+              ...careerRef.current,
+              selectedCupId: pkt.selectedCupId ?? careerRef.current.selectedCupId,
+              selectedCircuitId: pkt.circuitId,
+              engineClass: pkt.engineClass,
+              lapsCount: pkt.lapsCount,
+              battleVariant: pkt.battleVariant ?? careerRef.current.battleVariant,
+              multiDevice: nextMd,
+              players: pkt.players && pkt.players.length > 0 ? pkt.players : careerRef.current.players,
+            };
+          })();
+
       careerRef.current = nextCareer;
       setCareer(nextCareer);
       setMode(pkt.mode);
       activeCircuitIdRef.current = pkt.circuitId;
+      if (finishTimerRef.current !== null) {
+        window.clearTimeout(finishTimerRef.current);
+        finishTimerRef.current = null;
+      }
+      setFinishCelebration(false);
       setSummary(null);
       setShowGarage(false);
       setShowMultiDevice(false);
       setShowRecords(false);
+      setShowPreRaceSelect(false);
+
+      // Synchronized launch using estimated host clock offset!
+      const hostNowEstimate = Date.now() + syncClient.getClockOffsetMs();
+      const startDelayMs = Math.max(0, Math.min(2500, pkt.startAtEpochMs - hostNowEstimate));
       engine.startRace(
         pkt.circuitId,
         pkt.mode,
         pkt.engineClass,
         pkt.lapsCount,
         nextCareer,
-        pkt.battleVariant
+        pkt.battleVariant,
+        startDelayMs
       );
       setScreen('playing');
     });
     return () => {
       unsub();
     };
-  }, [broadcastLobbyConfig, buildPeerDeviceMap, syncClient]);
+  }, [broadcastLiveRoom, broadcastLobbyConfig, buildPeerDeviceMap, commitHostLiveRoom, launchLiveRaceFromHost, syncClient]);
 
   const handleNextAfterResults = useCallback(() => {
     const c = careerRef.current;
+    const curLive = liveRoomRef.current;
+    if (curLive && curLive.hostPeerId === syncClient.getLocalPeerId()) {
+      if (modeRef.current === 'grand-prix' && summary && !summary.cupComplete) {
+        const cup = getCupById(curLive.selectedCupId);
+        const nextIdx = gpIndexRef.current + 1;
+        const nextCircuitId = cup.circuitIds[nextIdx];
+        setGpIndex(nextIdx);
+        launchLiveRaceFromHost(curLive, nextCircuitId, false);
+      } else {
+        const nextRoom = returnLiveRoomToModeSelect(curLive);
+        commitHostLiveRoom(nextRoom, true);
+        setFinishCelebration(false);
+        setSummary(null);
+        setShowPreRaceSelect(false);
+        setScreen('title');
+      }
+      return;
+    }
     if (modeRef.current === 'grand-prix' && summary && !summary.cupComplete) {
       const cup = getCupById(c.selectedCupId);
       const nextIdx = gpIndexRef.current + 1;
@@ -646,40 +1046,59 @@ export default function App() {
       setSummary(null);
       engineRef.current?.startRace(nextCircuitId, 'grand-prix', c.engineClass, 3, c);
       setScreen('playing');
-      const syncSnapNow = syncClient.getSnapshot();
-      if (syncSnapNow.connected && syncSnapNow.role === 'host') {
-        syncClient.sendReliable(
-          {
-            type: 'race:start',
-            roomCode: syncClient.getRoomCode(),
-            senderId: syncClient.getLocalPeerId(),
-            seq: syncClient.nextSeq(),
-            raceId: `${syncClient.getLocalPeerId()}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-            circuitId: nextCircuitId,
-            selectedCupId: c.selectedCupId,
-            mode: 'grand-prix',
-            engineClass: c.engineClass,
-            lapsCount: 3,
-            startAtEpochMs: Date.now() + 250,
-            multiDevice: c.multiDevice,
-            players: c.players,
-            peerDeviceMap: buildPeerDeviceMap(c.multiDevice.myDeviceIndex),
-          },
-          3,
-          180
-        );
-      }
     } else {
       startRaceFlow(modeRef.current, activeCircuitIdRef.current, true);
     }
-  }, [buildPeerDeviceMap, startRaceFlow, summary, syncClient]);
+  }, [commitHostLiveRoom, launchLiveRaceFromHost, startRaceFlow, summary, syncClient]);
+
+  const handleReturnToLiveLobby = useCallback(() => {
+    const curLive = liveRoomRef.current;
+    if (curLive && curLive.hostPeerId === syncClient.getLocalPeerId()) {
+      const nextRoom = returnLiveRoomToModeSelect(curLive);
+      commitHostLiveRoom(nextRoom, true);
+    }
+    if (finishTimerRef.current !== null) {
+      window.clearTimeout(finishTimerRef.current);
+      finishTimerRef.current = null;
+    }
+    setFinishCelebration(false);
+    setSummary(null);
+    setShowPreRaceSelect(false);
+    setScreen('title');
+    const c = careerRef.current;
+    engineRef.current?.loadCircuit(c.selectedCircuitId, 'title', c, { mode: modeRef.current });
+  }, [commitHostLiveRoom, syncClient]);
+
+  const handleLeaveLiveRoom = useCallback(() => {
+    liveRoomRef.current = null;
+    setLiveRoom(null);
+    setShowPreRaceSelect(false);
+    setShowMultiDevice(false);
+    void syncClient.disconnect();
+    const c = careerRef.current;
+    if (screenRef.current !== 'title') {
+      setFinishCelebration(false);
+      setSummary(null);
+      setScreen('title');
+      engineRef.current?.loadCircuit(c.selectedCircuitId, 'title', c, { mode: modeRef.current });
+    }
+  }, [syncClient]);
 
   const handleQuitToTitle = useCallback(() => {
+    if (liveRoomRef.current) {
+      handleLeaveLiveRoom();
+      return;
+    }
     const c = careerRef.current;
+    if (finishTimerRef.current !== null) {
+      window.clearTimeout(finishTimerRef.current);
+      finishTimerRef.current = null;
+    }
+    setFinishCelebration(false);
     setSummary(null);
     setScreen('title');
     engineRef.current?.loadCircuit(c.selectedCircuitId, 'title', c, { mode: modeRef.current });
-  }, []);
+  }, [handleLeaveLiveRoom]);
 
   const togglePause = useCallback(() => {
     if (screenRef.current === 'playing') {
@@ -821,12 +1240,117 @@ export default function App() {
       if (patch.name !== undefined && slotIndex === myPrimarySlot) {
         syncClient.setLocalIdentity(patch.name, prev.multiDevice.myDeviceIndex);
       }
+      const curLive = liveRoomRef.current;
+      if (curLive && curLive.phase === 'player-select' && mySeat) {
+        const localIdx = mySeat.playerSlots.indexOf(slotIndex);
+        if (localIdx === 0 || localIdx === 1) {
+          const livePatch = {
+            name: patch.name,
+            characterId: patch.characterId,
+            kartId: patch.kartId,
+          };
+          if (curLive.hostPeerId === syncClient.getLocalPeerId()) {
+            const { room: nextRoom } = applyPlayerUpdate(
+              curLive,
+              syncClient.getLocalPeerId(),
+              localIdx,
+              livePatch
+            );
+            commitHostLiveRoom(nextRoom, false);
+          } else {
+            syncClient.send({
+              type: 'live:player-update',
+              roomCode: syncClient.getRoomCode(),
+              senderId: syncClient.getLocalPeerId(),
+              seq: syncClient.nextSeq(),
+              localIndex: localIdx,
+              ...livePatch,
+            });
+          }
+        }
+      }
       if (refresh3D) {
         engineRef.current?.loadCircuit(next.selectedCircuitId, 'title', next, { mode });
       }
       return next;
     });
   };
+
+  const handleLivePlayerReady = useCallback(
+    (localIndex: 0 | 1, ready: boolean) => {
+      const cur = liveRoomRef.current;
+      if (!cur) return;
+      if (cur.hostPeerId === syncClient.getLocalPeerId()) {
+        const { room: nextRoom, allReady } = applyPlayerUpdate(
+          cur,
+          syncClient.getLocalPeerId(),
+          localIndex,
+          { ready }
+        );
+        commitHostLiveRoom(nextRoom, true);
+        if (allReady) {
+          launchLiveRaceFromHost(nextRoom, nextRoom.circuitId, true);
+        }
+      } else {
+        syncClient.sendReliable(
+          {
+            type: 'live:player-update',
+            roomCode: syncClient.getRoomCode(),
+            senderId: syncClient.getLocalPeerId(),
+            seq: syncClient.nextSeq(),
+            localIndex,
+            ready,
+          },
+          2,
+          140
+        );
+      }
+    },
+    [commitHostLiveRoom, launchLiveRaceFromHost, syncClient]
+  );
+
+  const handleLiveDeviceSplitChoice = useCallback(
+    (splitCount: 1 | 2, confirmed: boolean) => {
+      const cur = liveRoomRef.current;
+      if (!cur) return;
+      const myName = careerRef.current.players[0]?.name || 'Joueur';
+      if (cur.hostPeerId === syncClient.getLocalPeerId()) {
+        const { room: nextRoom, advancedToPlayerSelect } = applyDeviceChoice(
+          cur,
+          syncClient.getLocalPeerId(),
+          splitCount,
+          confirmed,
+          careerRef.current.players
+        );
+        commitHostLiveRoom(nextRoom, true);
+        if (advancedToPlayerSelect) {
+          const nextCareer = buildCareerFromLiveRoom(
+            careerRef.current,
+            nextRoom,
+            syncClient.getLocalPeerId()
+          );
+          careerRef.current = nextCareer;
+          setCareer(nextCareer);
+          setShowPreRaceSelect(true);
+        }
+      } else {
+        syncClient.sendReliable(
+          {
+            type: 'live:device-choice',
+            roomCode: syncClient.getRoomCode(),
+            senderId: syncClient.getLocalPeerId(),
+            seq: syncClient.nextSeq(),
+            splitCount,
+            confirmed,
+            label: myName,
+          },
+          2,
+          140
+        );
+      }
+    },
+    [commitHostLiveRoom, syncClient]
+  );
 
   const mySeat = career.multiDevice.devices[career.multiDevice.myDeviceIndex] ?? career.multiDevice.devices[0];
   const myPrimarySlot = mySeat?.playerSlots[0] ?? 0;
@@ -940,12 +1464,102 @@ export default function App() {
         />
       )}
 
-      {screen === 'gameover' && summary && (
+      {screen === 'gameover' && summary && finishCelebration && (
+        <FinishCelebrationOverlay
+          summary={summary}
+          onContinue={() => {
+            if (finishTimerRef.current !== null) {
+              window.clearTimeout(finishTimerRef.current);
+              finishTimerRef.current = null;
+            }
+            setFinishCelebration(false);
+            if (summary.cupComplete && summary.cupStandings && summary.cupStandings.length > 0) {
+              engineRef.current?.showGrandPrixPodium(summary.cupStandings.slice(0, 3));
+            }
+          }}
+        />
+      )}
+
+      {screen === 'gameover' && summary && !finishCelebration && (
         <ResultsModal
           summary={summary}
           onNext={handleNextAfterResults}
-          onRestart={() => startRaceFlow(mode, activeCircuitIdRef.current, false)}
+          onRestart={() => {
+            if (liveRoomRef.current && liveRoomRef.current.hostPeerId === syncClient.getLocalPeerId()) {
+              launchLiveRaceFromHost(liveRoomRef.current, activeCircuitIdRef.current, false);
+            } else {
+              startRaceFlow(mode, activeCircuitIdRef.current, false);
+            }
+          }}
           onQuit={handleQuitToTitle}
+          isLive={Boolean(liveRoom)}
+          isLiveHost={Boolean(liveRoom && liveRoom.hostPeerId === syncClient.getLocalPeerId())}
+          onReturnToLiveLobby={handleReturnToLiveLobby}
+        />
+      )}
+
+      {screen === 'title' && liveRoom && !showPreRaceSelect && (liveRoom.phase === 'mode-select' || liveRoom.phase === 'split-choice') && (
+        <LiveLobbyScreen
+          room={liveRoom}
+          localPeerId={syncClient.getLocalPeerId()}
+          isHost={liveRoom.hostPeerId === syncClient.getLocalPeerId()}
+          splitOrientation={career.splitOrientation}
+          statusText={syncSnap.statusText}
+          lastError={syncSnap.lastError}
+          onUpdateMode={(m: LiveLobbyMode) => {
+            const cur = liveRoomRef.current;
+            if (!cur || cur.hostPeerId !== syncClient.getLocalPeerId()) return;
+            const next = setLiveModeSettings(cur, { mode: m });
+            commitHostLiveRoom(next, true);
+            setMode(m);
+          }}
+          onUpdateCup={(cupId: CupId) => {
+            const cur = liveRoomRef.current;
+            if (!cur || cur.hostPeerId !== syncClient.getLocalPeerId()) return;
+            const cup = getCupById(cupId);
+            const next = setLiveModeSettings(cur, { selectedCupId: cupId, circuitId: cup.circuitIds[0] });
+            commitHostLiveRoom(next, true);
+          }}
+          onUpdateCircuit={(circuitId: string) => {
+            const cur = liveRoomRef.current;
+            if (!cur || cur.hostPeerId !== syncClient.getLocalPeerId()) return;
+            const next = setLiveModeSettings(cur, { circuitId });
+            commitHostLiveRoom(next, true);
+            engineRef.current?.loadCircuit(circuitId, 'title', careerRef.current, { mode: next.mode });
+          }}
+          onUpdateEngineClass={(engineClass: EngineClass) => {
+            const cur = liveRoomRef.current;
+            if (!cur || cur.hostPeerId !== syncClient.getLocalPeerId()) return;
+            const next = setLiveModeSettings(cur, { engineClass });
+            commitHostLiveRoom(next, true);
+          }}
+          onUpdateLaps={(lapsCount: number) => {
+            const cur = liveRoomRef.current;
+            if (!cur || cur.hostPeerId !== syncClient.getLocalPeerId()) return;
+            const next = setLiveModeSettings(cur, { lapsCount });
+            commitHostLiveRoom(next, true);
+          }}
+          onUpdateBattleVariant={(battleVariant: BattleVariant) => {
+            const cur = liveRoomRef.current;
+            if (!cur || cur.hostPeerId !== syncClient.getLocalPeerId()) return;
+            const next = setLiveModeSettings(cur, { battleVariant });
+            commitHostLiveRoom(next, true);
+          }}
+          onHostContinueToSplit={() => {
+            const cur = liveRoomRef.current;
+            if (!cur || cur.hostPeerId !== syncClient.getLocalPeerId()) return;
+            const next = advanceHostToSplitChoice(cur);
+            commitHostLiveRoom(next, true);
+          }}
+          onHostBackToMode={() => {
+            const cur = liveRoomRef.current;
+            if (!cur || cur.hostPeerId !== syncClient.getLocalPeerId()) return;
+            const next = returnLiveRoomToModeSelect(cur);
+            commitHostLiveRoom(next, true);
+          }}
+          onDeviceSplitChoice={handleLiveDeviceSplitChoice}
+          onSplitOrientation={(o: SplitOrientation) => setCareer((p) => ({ ...p, splitOrientation: o }))}
+          onLeave={handleLeaveLiveRoom}
         />
       )}
 
@@ -959,6 +1573,33 @@ export default function App() {
             setCareer((prev) => ({ ...prev, multiDevice: nextMd }));
           }}
           onSplitOrientation={(o: SplitOrientation) => setCareer((p) => ({ ...p, splitOrientation: o }))}
+          onHostStarted={() => {
+            const c = careerRef.current;
+            const defaultMode: LiveLobbyMode =
+              modeRef.current === 'battle' || modeRef.current === 'single' ? modeRef.current : 'grand-prix';
+            const room = createInitialLiveRoom(
+              syncClient.getRoomCode(),
+              syncClient.getLocalPeerId(),
+              c.players[0]?.name || 'Hôte',
+              {
+                mode: defaultMode,
+                battleVariant: c.battleVariant,
+                selectedCupId: c.selectedCupId,
+                circuitId: c.selectedCircuitId,
+                engineClass: c.engineClass,
+                lapsCount: c.lapsCount,
+              }
+            );
+            liveRoomRef.current = room;
+            setLiveRoom(room);
+            setShowMultiDevice(false);
+          }}
+          onJoinStarted={() => {
+            // Stay ready to transition straight to LiveLobbyScreen on first live:state packet!
+          }}
+          onOpenLiveLobby={() => {
+            setShowMultiDevice(false);
+          }}
           onOpenGarage={() => {
             setShowMultiDevice(false);
             const seat =
@@ -1008,11 +1649,19 @@ export default function App() {
           onSelectKart={(slotIdx, kartId) => updatePlayer(slotIdx, { kartId }, true)}
           onRename={(slotIdx, name) => updatePlayer(slotIdx, { name }, false)}
           onUnlockKart={(kartId) => setCareer((p) => unlockKart(p, kartId))}
-          onCancel={() => setShowPreRaceSelect(false)}
+          onCancel={() => {
+            if (liveRoom) {
+              handleLeaveLiveRoom();
+            } else {
+              setShowPreRaceSelect(false);
+            }
+          }}
           onConfirmLaunch={() => {
             setShowPreRaceSelect(false);
             startRaceFlow();
           }}
+          liveRoom={liveRoom && liveRoom.phase === 'player-select' ? liveRoom : null}
+          onLivePlayerReady={handleLivePlayerReady}
         />
       )}
     </div>

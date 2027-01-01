@@ -3,7 +3,7 @@ import { ArrowLeft, Check, ChevronRight, Lock, RotateCw, User, Wrench, X } from 
 import { CHARACTERS, getCharacterById, KART_CHASSIS } from '../game/catalog';
 import { canUnlockKart } from '../game/save';
 import { computeCombinedStats } from '../game/trackMath';
-import type { CareerSave, SplitOrientation, StatBlock } from '../game/types';
+import type { CareerSave, LiveRoomState, SplitOrientation, StatBlock } from '../game/types';
 import { ModelPreview360 } from './ModelPreview360';
 
 interface PreRaceSelectModalProps {
@@ -18,6 +18,9 @@ interface PreRaceSelectModalProps {
   onUnlockKart: (kartId: string) => void;
   onCancel: () => void;
   onConfirmLaunch: () => void;
+  /** Optional live Bluetooth room state for synchronized character/vehicle select */
+  liveRoom?: LiveRoomState | null;
+  onLivePlayerReady?: (localIndex: 0 | 1, ready: boolean) => void;
 }
 
 const STAT_LABELS: { key: keyof StatBlock; label: string; color: string }[] = [
@@ -298,22 +301,42 @@ export const PreRaceSelectModal: React.FC<PreRaceSelectModalProps> = ({
   onUnlockKart,
   onCancel,
   onConfirmLaunch,
+  liveRoom,
+  onLivePlayerReady,
 }) => {
   const [step, setStep] = useState<'character' | 'vehicle'>('character');
   const slots = localSlots.length > 0 ? localSlots : [0];
   const isSplitMode = slots.length >= 2;
-  const [readySlots, setReadySlots] = useState<Record<number, boolean>>({});
+  const isLive = Boolean(liveRoom);
+  const [localReadySlots, setLocalReadySlots] = useState<Record<number, boolean>>({});
   const autoLaunchedRef = useRef(false);
 
-  const toggleReady = (slotIdx: number) => {
-    setReadySlots((prev) => ({ ...prev, [slotIdx]: !prev[slotIdx] }));
+  const isSlotReady = (slotIdx: number): boolean => {
+    if (isLive && liveRoom) {
+      return Boolean(liveRoom.players.find((p) => p.slot === slotIdx)?.ready);
+    }
+    return Boolean(localReadySlots[slotIdx]);
   };
 
-  const allReady = isSplitMode && slots.slice(0, 2).every((s) => Boolean(readySlots[s]));
-  const readyCount = slots.slice(0, 2).filter((s) => Boolean(readySlots[s])).length;
+  const toggleReady = (slotIdx: number) => {
+    const localIdx = slots.indexOf(slotIdx) === 1 ? 1 : 0;
+    const nextReady = !isSlotReady(slotIdx);
+    if (isLive && onLivePlayerReady) {
+      onLivePlayerReady(localIdx as 0 | 1, nextReady);
+    } else {
+      setLocalReadySlots((prev) => ({ ...prev, [slotIdx]: nextReady }));
+    }
+  };
+
+  const localReadyCount = slots.slice(0, 2).filter((s) => isSlotReady(s)).length;
+  const allLocalReady = isSplitMode && slots.slice(0, 2).every((s) => isSlotReady(s));
+  const liveReadyCount = liveRoom ? liveRoom.players.filter((p) => p.ready).length : 0;
+  const liveTotalCount = liveRoom ? liveRoom.players.length : 0;
+  const allLiveReady = isLive && liveTotalCount > 0 && liveReadyCount === liveTotalCount;
 
   useEffect(() => {
-    if (!allReady) {
+    if (isLive) return; // Host triggers synchronized race:start in live mode!
+    if (!allLocalReady) {
       autoLaunchedRef.current = false;
       return;
     }
@@ -323,7 +346,7 @@ export const PreRaceSelectModal: React.FC<PreRaceSelectModalProps> = ({
       onConfirmLaunch();
     }, 380);
     return () => window.clearTimeout(t);
-  }, [allReady, onConfirmLaunch]);
+  }, [allLocalReady, isLive, onConfirmLaunch]);
 
   // --- SIMULTANEOUS 2-PLAYER FACE-TO-FACE SPLIT SELECTION ---
   if (isSplitMode) {
@@ -344,7 +367,7 @@ export const PreRaceSelectModal: React.FC<PreRaceSelectModalProps> = ({
             career={career}
             slotIndex={topSlot}
             rotate={rotateTop}
-            ready={Boolean(readySlots[topSlot])}
+            ready={isSlotReady(topSlot)}
             onToggleReady={() => toggleReady(topSlot)}
             onSelectCharacter={onSelectCharacter}
             onSelectKart={onSelectKart}
@@ -361,10 +384,10 @@ export const PreRaceSelectModal: React.FC<PreRaceSelectModalProps> = ({
             className="inline-flex min-h-[34px] items-center gap-1 rounded-md border border-white/15 bg-white/5 px-2.5 text-[11px] font-bold text-slate-300 hover:text-white cursor-pointer"
           >
             <X className="h-3.5 w-3.5" />
-            <span className="hidden sm:inline">Annuler</span>
+            <span className="hidden sm:inline">{isLive ? 'Quitter' : 'Annuler'}</span>
           </button>
 
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 min-w-0">
             {onSplitOrientation && (
               <button
                 type="button"
@@ -372,28 +395,40 @@ export const PreRaceSelectModal: React.FC<PreRaceSelectModalProps> = ({
                   onSplitOrientation(splitOrientation === 'face-to-face' ? 'stacked' : 'face-to-face')
                 }
                 aria-label="Basculer orientation écran scindé"
-                className="inline-flex min-h-[32px] items-center gap-1 rounded-md border border-cyan-400/40 bg-cyan-400/10 px-2 text-[10px] font-bold text-cyan-200 cursor-pointer"
+                className="inline-flex min-h-[32px] shrink-0 items-center gap-1 rounded-md border border-cyan-400/40 bg-cyan-400/10 px-2 text-[10px] font-bold text-cyan-200 cursor-pointer"
               >
                 <RotateCw className="h-3 w-3" />
                 <span>{rotateTop ? 'Vis-à-vis' : 'Même sens'}</span>
               </button>
             )}
-            <span className="font-mono-num text-[11px] font-bold text-slate-200">
-              {readyCount}/2 prêts
+            <span className="font-mono-num text-[11px] font-bold text-slate-200 whitespace-nowrap">
+              {isLive
+                ? `LIVE ${liveReadyCount}/${liveTotalCount} prêts`
+                : `${localReadyCount}/2 prêts`}
             </span>
           </div>
 
-          <button
-            type="button"
-            data-prerace-launch="true"
-            onClick={onConfirmLaunch}
-            className={`inline-flex min-h-[34px] shrink-0 items-center gap-1 rounded-md px-3 font-display text-[11px] font-bold whitespace-nowrap cursor-pointer ${
-              allReady ? 'bg-emerald-400 text-slate-950' : 'bg-amber-400 text-slate-950 hover:bg-amber-300'
-            }`}
-          >
-            <span>Lancer !</span>
-            <ChevronRight className="h-3.5 w-3.5" />
-          </button>
+          {isLive ? (
+            <span
+              className={`inline-flex min-h-[32px] shrink-0 items-center rounded-md px-2.5 text-[10px] font-bold whitespace-nowrap ${
+                allLiveReady ? 'bg-emerald-400 text-slate-950' : 'bg-cyan-500/20 text-cyan-200'
+              }`}
+            >
+              {allLiveReady ? 'Départ !' : 'En attente…'}
+            </span>
+          ) : (
+            <button
+              type="button"
+              data-prerace-launch="true"
+              onClick={onConfirmLaunch}
+              className={`inline-flex min-h-[34px] shrink-0 items-center gap-1 rounded-md px-3 font-display text-[11px] font-bold whitespace-nowrap cursor-pointer ${
+                allLocalReady ? 'bg-emerald-400 text-slate-950' : 'bg-amber-400 text-slate-950 hover:bg-amber-300'
+              }`}
+            >
+              <span>Lancer !</span>
+              <ChevronRight className="h-3.5 w-3.5" />
+            </button>
+          )}
         </div>
 
         {/* Bottom half — Player 1 (upright) */}
@@ -402,7 +437,7 @@ export const PreRaceSelectModal: React.FC<PreRaceSelectModalProps> = ({
             career={career}
             slotIndex={bottomSlot}
             rotate={false}
-            ready={Boolean(readySlots[bottomSlot])}
+            ready={isSlotReady(bottomSlot)}
             onToggleReady={() => toggleReady(bottomSlot)}
             onSelectCharacter={onSelectCharacter}
             onSelectKart={onSelectKart}
@@ -466,12 +501,48 @@ export const PreRaceSelectModal: React.FC<PreRaceSelectModalProps> = ({
           <button
             type="button"
             onClick={onCancel}
-            aria-label="Annuler le lancement"
+            aria-label={isLive ? 'Quitter le salon' : 'Annuler le lancement'}
             className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg text-slate-400 hover:bg-white/10 hover:text-white cursor-pointer"
           >
             <X className="h-5 w-5" />
           </button>
         </div>
+
+        {/* Live multi-device player ready strip */}
+        {isLive && liveRoom && (
+          <div className="shrink-0 flex flex-wrap items-center gap-1.5 border-b border-cyan-400/25 bg-[#0a1424] px-4 py-2 sm:px-6">
+            <span className="mr-1 rounded bg-cyan-400 px-1.5 py-0.5 text-[10px] font-black text-slate-950 uppercase">
+              En live · {liveReadyCount}/{liveTotalCount}
+            </span>
+            {liveRoom.players.map((lp) => {
+              const ch = getCharacterById(lp.characterId);
+              const isMe = lp.slot === slotIndex;
+              return (
+                <span
+                  key={lp.slot}
+                  className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] font-semibold ${
+                    lp.ready
+                      ? 'border-emerald-400/60 bg-emerald-500/20 text-emerald-100'
+                      : isMe
+                      ? 'border-amber-400/50 bg-amber-400/12 text-amber-100'
+                      : 'border-white/12 bg-white/5 text-slate-300'
+                  }`}
+                >
+                  <span
+                    className="h-2 w-2 rounded-full"
+                    style={{ backgroundColor: ch.suitHex }}
+                  />
+                  <span>
+                    J{lp.slot + 1} {lp.name}
+                  </span>
+                  <span className="text-[9px] font-bold uppercase">
+                    {lp.ready ? 'PRÊT' : '…'}
+                  </span>
+                </span>
+              );
+            })}
+          </div>
+        )}
 
         {/* Sticky 360° 3D showcase + Pseudo bar — stays visible while scrolling */}
         <div className="shrink-0 space-y-2.5 border-b border-white/10 bg-[#0b1018]/90 px-4 py-3 sm:px-6">
@@ -682,21 +753,50 @@ export const PreRaceSelectModal: React.FC<PreRaceSelectModalProps> = ({
             <>
               <button
                 type="button"
-                onClick={() => setStep('character')}
+                onClick={() => {
+                  if (isLive && isSlotReady(slotIndex)) {
+                    toggleReady(slotIndex);
+                  }
+                  setStep('character');
+                }}
                 className="inline-flex min-h-[44px] items-center gap-1.5 rounded-lg border border-white/15 bg-white/5 px-4 text-xs font-bold text-slate-200 hover:border-white/35 cursor-pointer"
               >
                 <ArrowLeft className="h-4 w-4" />
                 <span>Personnage</span>
               </button>
-              <button
-                type="button"
-                data-prerace-launch="true"
-                onClick={onConfirmLaunch}
-                className="inline-flex min-h-[46px] items-center gap-1.5 rounded-lg bg-amber-400 px-4 sm:px-6 font-display text-sm font-bold text-slate-950 hover:bg-amber-300 whitespace-nowrap shrink-0 cursor-pointer"
-              >
-                <span>{launchLabel}</span>
-                <ChevronRight className="h-4 w-4 shrink-0" />
-              </button>
+              {isLive ? (
+                <button
+                  type="button"
+                  data-prerace-ready="true"
+                  onClick={() => toggleReady(slotIndex)}
+                  className={`inline-flex min-h-[46px] items-center gap-1.5 rounded-lg px-5 sm:px-7 font-display text-sm font-bold whitespace-nowrap shrink-0 cursor-pointer ${
+                    allLiveReady
+                      ? 'bg-emerald-400 text-slate-950'
+                      : isSlotReady(slotIndex)
+                      ? 'bg-emerald-500 text-slate-950 hover:bg-emerald-400'
+                      : 'bg-amber-400 text-slate-950 hover:bg-amber-300'
+                  }`}
+                >
+                  <Check className="h-4 w-4 shrink-0" />
+                  <span>
+                    {allLiveReady
+                      ? 'Démarrage…'
+                      : isSlotReady(slotIndex)
+                      ? `PRÊT ! (${liveReadyCount}/${liveTotalCount})`
+                      : 'Je suis prêt'}
+                  </span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  data-prerace-launch="true"
+                  onClick={onConfirmLaunch}
+                  className="inline-flex min-h-[46px] items-center gap-1.5 rounded-lg bg-amber-400 px-4 sm:px-6 font-display text-sm font-bold text-slate-950 hover:bg-amber-300 whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <span>{launchLabel}</span>
+                  <ChevronRight className="h-4 w-4 shrink-0" />
+                </button>
+              )}
             </>
           )}
         </div>

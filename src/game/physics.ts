@@ -910,58 +910,169 @@ export function buildAiControlInput(
 }
 
 /**
- * Mass-weighted elastic kart-to-kart collisions!
- * Heavy Quad/Buggy/Rex pushes light Moto/Lina further away on impact.
+ * Kart-to-kart collision resolver:
+ * - Bullet Bill (fusée) never slows or shifts off course; it launches and spins out every
+ *   non-rocket kart in its path (including shielded or recovering rivals).
+ * - Invincible Star/Shield karts never budge or slow down when knocking a rival aside.
+ * - Normal kart bumps never slow either kart down: when weights differ, the heavier kart
+ *   stays completely locked on its line while the lighter kart swerves sideways according
+ *   to the weight difference.
  */
+function applyLateralSwerve(
+  kart: KartPhysicsState,
+  dirX: number,
+  dirZ: number,
+  impulse: number
+): void {
+  const rx = Math.cos(kart.heading);
+  const rz = -Math.sin(kart.heading);
+  const dotRight = dirX * rx + dirZ * rz;
+  const sideSign = dotRight >= 0 ? 1 : -1;
+  // Blend with existing lateralSpeed so rapid grazes smoothly widen the swerve instead of jittering.
+  const target = sideSign * Math.max(Math.abs(kart.lateralSpeed), impulse);
+  kart.lateralSpeed = Math.abs(dotRight) < 0.25 ? target : kart.lateralSpeed * 0.25 + target * 0.75;
+}
+
+function launchByBulletBill(rocket: KartPhysicsState, victim: KartPhysicsState, dx: number, dz: number): void {
+  const rfx = -Math.sin(rocket.heading);
+  const rfz = -Math.cos(rocket.heading);
+  const rrx = -rfz;
+  const rrz = rfx;
+
+  const lat = dx * rrx + dz * rrz;
+  const sideSign = Math.abs(lat) < 0.05 ? (victim.id % 2 === 0 ? 1 : -1) : lat > 0 ? 1 : -1;
+  const clearLat = 4.45;
+  const targetLat = sideSign * Math.max(Math.abs(lat) + 1.25, clearLat);
+  const deltaLat = targetLat - lat;
+
+  victim.x += rrx * deltaLat;
+  victim.z += rrz * deltaLat;
+  applyLateralSwerve(victim, rrx * sideSign, rrz * sideSign, 18.5);
+
+  const newlySpun = victim.spinoutTimer <= 0.35;
+  victim.shieldTimer = 0;
+  victim.spinoutTimer = Math.max(victim.spinoutTimer, 1.35);
+  victim.vy = Math.max(victim.vy, 7.2);
+  victim.grounded = false;
+  victim.squashY = 1.24;
+  if (newlySpun) {
+    victim.hitsTakenCount += 1;
+    rocket.itemsHitCount += 1;
+  }
+}
+
 export function resolveKartCollisions(karts: KartPhysicsState[]): { a: number; b: number; strength: number }[] {
   const hits: { a: number; b: number; strength: number }[] = [];
-  const minDist = 2.4;
+  const normalMinDist = 2.4;
+  const bulletMinDist = 3.6;
+
   for (let i = 0; i < karts.length; i++) {
     for (let j = i + 1; j < karts.length; j++) {
       const a = karts[i];
       const b = karts[j];
-      if (Math.abs(a.y - b.y) > 2.4) continue;
+      const aBullet = a.bulletTimer > 0;
+      const bBullet = b.bulletTimer > 0;
+      const hasBullet = aBullet || bBullet;
+
+      const maxVert = hasBullet ? 3.2 : 2.4;
+      if (Math.abs(a.y - b.y) > maxVert) continue;
+
       const dx = b.x - a.x;
       const dz = b.z - a.z;
       const dist = Math.hypot(dx, dz);
-      if (dist > 0.001 && dist < minDist) {
-        const massA = Math.max(1, a.stats.weight);
-        const massB = Math.max(1, b.stats.weight);
-        const totalMass = massA + massB;
-        const pushA = massB / totalMass; // lighter kart gets pushed more!
-        const pushB = massA / totalMass;
+      const minDist = hasBullet ? bulletMinDist : normalMinDist;
+      if (dist >= minDist) continue;
 
-        const overlap = minDist - dist;
-        const nx = dx / dist;
-        const nz = dz / dist;
-        a.x -= nx * overlap * pushA * 1.15;
-        a.z -= nz * overlap * pushA * 1.15;
-        b.x += nx * overlap * pushB * 1.15;
-        b.z += nz * overlap * pushB * 1.15;
+      // Bullet Bill vs another kart: rocket never slows down, never deviates, knocks every rival aside!
+      if (aBullet && !bBullet) {
+        launchByBulletBill(a, b, dx, dz);
+        hits.push({ a: i, b: j, strength: 1.0 });
+        continue;
+      }
+      if (bBullet && !aBullet) {
+        launchByBulletBill(b, a, -dx, -dz);
+        hits.push({ a: i, b: j, strength: 1.0 });
+        continue;
+      }
+      if (aBullet && bBullet) {
+        // Two Bullet Bills pass straight through each other without slowing or spinning.
+        continue;
+      }
 
-        // Slight lateral speed damping on hard bump
-        const speedDiff = Math.abs(a.speed - b.speed) + 4;
-        const strength = Math.min(1, speedDiff / 24);
-        if (strength > 0.5) {
-          a.speed *= 1 - pushA * 0.14;
-          b.speed *= 1 - pushB * 0.14;
-        }
+      // Compute clean outward normal even if karts overlap dead-center.
+      let nx: number;
+      let nz: number;
+      if (dist > 0.001) {
+        nx = dx / dist;
+        nz = dz / dist;
+      } else {
+        nx = Math.cos(a.heading);
+        nz = -Math.sin(a.heading);
+      }
 
-        // Shield / Star / Bullet Bill knocks rival into spinout
-        const aInvinc = a.shieldTimer > 0 || a.starTimer > 0 || a.bulletTimer > 0;
-        const bInvinc = b.shieldTimer > 0 || b.starTimer > 0 || b.bulletTimer > 0;
-        if (aInvinc && !bInvinc && b.spinoutTimer <= 0 && b.invulnTimer <= 0) {
+      const overlap = minDist - dist;
+      const speedDiff = Math.abs(a.speed - b.speed) + 4;
+      const strength = Math.min(1, speedDiff / 24);
+
+      const aInvinc = a.shieldTimer > 0 || a.starTimer > 0;
+      const bInvinc = b.shieldTimer > 0 || b.starTimer > 0;
+
+      // Star / Shield kart stays on its line with zero slowdown and pushes only the rival.
+      if (aInvinc && !bInvinc) {
+        const sep = overlap * 1.15 + 0.4;
+        b.x += nx * sep;
+        b.z += nz * sep;
+        applyLateralSwerve(b, nx, nz, 12.0);
+        if (b.spinoutTimer <= 0 && b.invulnTimer <= 0) {
           b.spinoutTimer = 1.05;
           b.hitsTakenCount += 1;
           a.itemsHitCount += 1;
-        } else if (bInvinc && !aInvinc && a.spinoutTimer <= 0 && a.invulnTimer <= 0) {
+        }
+        hits.push({ a: i, b: j, strength: Math.max(strength, 0.7) });
+        continue;
+      }
+      if (bInvinc && !aInvinc) {
+        const sep = overlap * 1.15 + 0.4;
+        a.x -= nx * sep;
+        a.z -= nz * sep;
+        applyLateralSwerve(a, -nx, -nz, 12.0);
+        if (a.spinoutTimer <= 0 && a.invulnTimer <= 0) {
           a.spinoutTimer = 1.05;
           a.hitsTakenCount += 1;
           b.itemsHitCount += 1;
         }
-
-        hits.push({ a: i, b: j, strength });
+        hits.push({ a: i, b: j, strength: Math.max(strength, 0.7) });
+        continue;
       }
+
+      // Normal kart-to-kart push: zero speed loss for both!
+      // Heavier kart never moves; lighter kart takes 100% separation + sideways swerve scaled by weight diff.
+      const massA = Math.max(1, a.stats.weight);
+      const massB = Math.max(1, b.stats.weight);
+      const massDiff = Math.abs(massA - massB);
+      const weightRatio = Math.min(1, massDiff / 7);
+
+      if (massA > massB) {
+        const sep = overlap * 1.12 + weightRatio * 0.45;
+        b.x += nx * sep;
+        b.z += nz * sep;
+        applyLateralSwerve(b, nx, nz, 3.5 + weightRatio * 14.5);
+      } else if (massB > massA) {
+        const sep = overlap * 1.12 + weightRatio * 0.45;
+        a.x -= nx * sep;
+        a.z -= nz * sep;
+        applyLateralSwerve(a, -nx, -nz, 3.5 + weightRatio * 14.5);
+      } else {
+        const halfSep = overlap * 0.56;
+        a.x -= nx * halfSep;
+        a.z -= nz * halfSep;
+        b.x += nx * halfSep;
+        b.z += nz * halfSep;
+        applyLateralSwerve(a, -nx, -nz, 2.8);
+        applyLateralSwerve(b, nx, nz, 2.8);
+      }
+
+      hits.push({ a: i, b: j, strength });
     }
   }
   return hits;

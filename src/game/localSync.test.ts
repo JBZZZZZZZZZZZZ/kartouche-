@@ -1,6 +1,17 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  advanceHostToSplitChoice,
+  applyDeviceChoice,
+  applyPlayerUpdate,
+  buildCareerFromLiveRoom,
+  canDeviceSplitInRoom,
+  createInitialLiveRoom,
+  removeLiveDevice,
+  setLiveModeSettings,
+  upsertLiveDevice,
+} from './liveRoom';
+import {
   detectLocalTransport,
   encodeSyncPacket,
   LocalPeerSessionState,
@@ -8,6 +19,7 @@ import {
   type ItemEventSyncPacket,
   type KartoucheNativeBridge,
 } from './localSync';
+import { createDefaultCareer } from './save';
 
 test('parseSyncPacket validates room code, schema, and rejects malformed payloads', () => {
   const valid = encodeSyncPacket({
@@ -151,4 +163,130 @@ test('LocalPeerSessionState deduplicates repeated race:start bursts by raceId', 
   assert.equal(dup.duplicateEvent, true);
 });
 
+test('Live room enforces host-only mode flow -> independent split -> all players ready', () => {
+  let room = createInitialLiveRoom(
+    'LIVE22',
+    'host_1',
+    'Marie',
+    {
+      mode: 'grand-prix',
+      battleVariant: 'balloon',
+      selectedCupId: 'soleil',
+      circuitId: 'solar-canyon',
+      engineClass: '150cc',
+      lapsCount: 3,
+    },
+    1000
+  );
 
+  // 2 more phones join (3 phones total)
+  room = upsertLiveDevice(room, 'guest_2', 'Alex', false, 1100);
+  room = upsertLiveDevice(room, 'guest_3', 'Sam', false, 1200);
+  assert.equal(room.devices.length, 3);
+  assert.equal(room.phase, 'mode-select');
+
+  // Host changes mode to battle
+  room = setLiveModeSettings(room, { mode: 'battle', battleVariant: 'shine' }, 1300);
+  assert.equal(room.mode, 'battle');
+  assert.equal(room.battleVariant, 'shine');
+
+  // Host advances to per-device split choice
+  room = advanceHostToSplitChoice(room, 1400);
+  assert.equal(room.phase, 'split-choice');
+  assert.equal(canDeviceSplitInRoom(room, 'guest_2'), true);
+
+  // Phone 2 chooses 2P split and confirms; Phone 1 & 3 choose 1P and confirm
+  let step = applyDeviceChoice(room, 'guest_2', 2, true);
+  room = step.room;
+  assert.equal(step.advancedToPlayerSelect, false);
+
+  step = applyDeviceChoice(room, 'host_1', 1, true);
+  room = step.room;
+  assert.equal(step.advancedToPlayerSelect, false);
+
+  // Last phone confirms -> automatically transitions to player-select with contiguous slots!
+  step = applyDeviceChoice(room, 'guest_3', 1, true);
+  room = step.room;
+  assert.equal(step.advancedToPlayerSelect, true);
+  assert.equal(room.phase, 'player-select');
+  assert.equal(room.players.length, 4);
+  assert.deepEqual(
+    room.devices.map((d) => d.playerSlots),
+    [[0], [1, 2], [3]]
+  );
+
+  // Build local career for phone 2 -> must control slots [1, 2] on myDeviceIndex 1
+  const guest2Career = buildCareerFromLiveRoom(createDefaultCareer(), room, 'guest_2');
+  assert.equal(guest2Career.multiDevice.totalPlayers, 4);
+  assert.equal(guest2Career.multiDevice.totalDevices, 3);
+  assert.equal(guest2Career.multiDevice.myDeviceIndex, 1);
+  assert.deepEqual(guest2Career.multiDevice.devices[1].playerSlots, [1, 2]);
+  assert.equal(guest2Career.multiDevice.devices[1].split, true);
+
+  // Ready flow: only triggers allReady once ALL 4 players are ready
+  let pStep = applyPlayerUpdate(room, 'host_1', 0, { ready: true });
+  room = pStep.room;
+  assert.equal(pStep.allReady, false);
+
+  pStep = applyPlayerUpdate(room, 'guest_2', 0, { name: 'AlexPro', ready: true });
+  room = pStep.room;
+  assert.equal(pStep.allReady, false);
+
+  pStep = applyPlayerUpdate(room, 'guest_2', 1, { ready: true });
+  room = pStep.room;
+  assert.equal(pStep.allReady, false);
+
+  pStep = applyPlayerUpdate(room, 'guest_3', 0, { ready: true });
+  room = pStep.room;
+  assert.equal(pStep.allReady, true);
+
+  // Removing a disconnected device re-packs slots cleanly
+  room = removeLiveDevice(room, 'guest_2');
+  assert.equal(room.devices.length, 2);
+  assert.deepEqual(
+    room.devices.map((d) => d.playerSlots),
+    [[0], [1]]
+  );
+  assert.equal(room.players.length, 2);
+});
+
+test('parseSyncPacket accepts new live room, race:finish and battle:state packets', () => {
+  const devChoice = encodeSyncPacket({
+    type: 'live:device-choice',
+    roomCode: 'LIVE22',
+    senderId: 'guest_2',
+    seq: 4,
+    splitCount: 2,
+    confirmed: true,
+    label: 'Alex',
+  });
+  const parsedChoice = parseSyncPacket(devChoice, 'LIVE22');
+  assert.ok(parsedChoice && parsedChoice.type === 'live:device-choice');
+  assert.equal(parsedChoice.splitCount, 2);
+
+  const finishPkt = encodeSyncPacket({
+    type: 'race:finish',
+    roomCode: 'LIVE22',
+    senderId: 'guest_2',
+    seq: 18,
+    playerSlot: 1,
+    finishTimeSec: 54.32,
+  });
+  const parsedFinish = parseSyncPacket(finishPkt, 'LIVE22');
+  assert.ok(parsedFinish && parsedFinish.type === 'race:finish');
+  assert.equal(parsedFinish.finishTimeSec, 54.32);
+
+  const battlePkt = encodeSyncPacket({
+    type: 'battle:state',
+    roomCode: 'LIVE22',
+    senderId: 'host_1',
+    seq: 25,
+    shineHolderSlot: 2,
+    shineX: 12.4,
+    shineZ: -5.1,
+    battleTimeLeft: 64.5,
+  });
+  const parsedBattle = parseSyncPacket(battlePkt, 'LIVE22');
+  assert.ok(parsedBattle && parsedBattle.type === 'battle:state');
+  assert.equal(parsedBattle.shineHolderSlot, 2);
+});

@@ -1,4 +1,13 @@
-import type { BattleVariant, CupId, EngineClass, GameMode, ItemType, MultiDeviceConfig, PlayerConfig } from './types';
+import type {
+  BattleVariant,
+  CupId,
+  EngineClass,
+  GameMode,
+  ItemType,
+  LiveRoomState,
+  MultiDeviceConfig,
+  PlayerConfig,
+} from './types';
 
 export type LocalSyncTransportKind = 'native-nearby' | 'offline-only';
 
@@ -29,6 +38,13 @@ export interface CompactKartStatePacket {
   coins: number;
   battleBalloons: number;
   item: ItemType | null;
+  finishedAt?: number | null;
+  starActive?: boolean;
+  bulletActive?: boolean;
+  frozen?: boolean;
+  spinning?: boolean;
+  battleScore?: number;
+  shineHoldSec?: number;
 }
 
 export interface LobbySyncPacket {
@@ -45,6 +61,54 @@ export interface LobbySyncPacket {
   multiDevice: MultiDeviceConfig;
   players?: PlayerConfig[];
   peerDeviceMap?: Record<string, number>;
+}
+
+export interface LiveStateSyncPacket {
+  type: 'live:state';
+  roomCode: string;
+  senderId: string;
+  seq: number;
+  room: LiveRoomState;
+}
+
+export interface LiveDeviceChoicePacket {
+  type: 'live:device-choice';
+  roomCode: string;
+  senderId: string;
+  seq: number;
+  splitCount: 1 | 2;
+  confirmed: boolean;
+  label?: string;
+}
+
+export interface LivePlayerUpdatePacket {
+  type: 'live:player-update';
+  roomCode: string;
+  senderId: string;
+  seq: number;
+  localIndex: 0 | 1;
+  name?: string;
+  characterId?: string;
+  kartId?: string;
+  ready?: boolean;
+}
+
+export interface LivePingPacket {
+  type: 'live:ping';
+  roomCode: string;
+  senderId: string;
+  seq: number;
+  clientSentMs: number;
+}
+
+export interface LivePongPacket {
+  type: 'live:pong';
+  roomCode: string;
+  senderId: string;
+  seq: number;
+  targetPeerId: string;
+  clientSentMs: number;
+  hostNowMs: number;
 }
 
 export interface HelloSyncPacket {
@@ -79,6 +143,30 @@ export interface RaceStartSyncPacket {
   multiDevice?: MultiDeviceConfig;
   players?: PlayerConfig[];
   peerDeviceMap?: Record<string, number>;
+  liveRoom?: LiveRoomState;
+}
+
+export interface RaceFinishSyncPacket {
+  type: 'race:finish';
+  roomCode: string;
+  senderId: string;
+  seq: number;
+  raceId?: string;
+  playerSlot: number;
+  finishTimeSec: number;
+  battleScore?: number;
+  battleBalloons?: number;
+}
+
+export interface BattleStateSyncPacket {
+  type: 'battle:state';
+  roomCode: string;
+  senderId: string;
+  seq: number;
+  shineHolderSlot: number | null;
+  shineX?: number;
+  shineZ?: number;
+  battleTimeLeft: number;
 }
 
 export interface ItemEventSyncPacket {
@@ -99,7 +187,14 @@ export type LocalSyncPacket =
   | HelloSyncPacket
   | LeaveSyncPacket
   | LobbySyncPacket
+  | LiveStateSyncPacket
+  | LiveDeviceChoicePacket
+  | LivePlayerUpdatePacket
+  | LivePingPacket
+  | LivePongPacket
   | RaceStartSyncPacket
+  | RaceFinishSyncPacket
+  | BattleStateSyncPacket
   | CompactKartStatePacket
   | ItemEventSyncPacket;
 
@@ -113,6 +208,7 @@ export interface KartoucheNativeBridge {
   startJoin(roomCode: string, displayName: string): Promise<void> | void;
   send(serializedPacket: string): void;
   disconnect(): Promise<void> | void;
+  getConnectedCount?(): number;
 }
 
 export interface LocalSyncSnapshot {
@@ -121,7 +217,14 @@ export interface LocalSyncSnapshot {
   role: LocalSyncRole;
   roomCode: string;
   peers: LocalPeerInfo[];
+  /** True when advertising/discovering has been started by the user */
+  sessionActive: boolean;
+  /** Real count of connected native endpoints reported by Android Nearby Connections */
+  nativePeerCount: number;
+  /** True only when at least one remote device is actually connected */
   connected: boolean;
+  /** Estimated hostNowMs - localNowMs offset for synchronized countdowns */
+  clockOffsetMs: number;
   statusText: string | null;
   lastError: string | null;
 }
@@ -131,6 +234,7 @@ interface RawAndroidNearbyBridge {
   startJoin(roomCode: string, displayName: string): void;
   send(serializedPacket: string): void;
   disconnect(): void;
+  getConnectedCount?(): number;
 }
 
 declare global {
@@ -143,6 +247,7 @@ declare global {
 export const NATIVE_PACKET_EVENT = 'kartouche:native-packet';
 export const NATIVE_CONNECTED_EVENT = 'kartouche:native-connected';
 export const NATIVE_DISCONNECTED_EVENT = 'kartouche:native-disconnected';
+export const NATIVE_PEER_COUNT_EVENT = 'kartouche:native-peer-count';
 export const NATIVE_STATUS_EVENT = 'kartouche:native-status';
 export const NATIVE_ERROR_EVENT = 'kartouche:native-error';
 
@@ -150,7 +255,14 @@ const VALID_PACKET_TYPES = new Set<LocalSyncPacket['type']>([
   'peer:hello',
   'peer:leave',
   'lobby:config',
+  'live:state',
+  'live:device-choice',
+  'live:player-update',
+  'live:ping',
+  'live:pong',
   'race:start',
+  'race:finish',
+  'battle:state',
   'kart:state',
   'item:event',
 ]);
@@ -189,6 +301,10 @@ export function getNativeBridge(): KartoucheNativeBridge | null {
       startJoin: (roomCode, displayName) => rawAndroid.startJoin(String(roomCode), String(displayName)),
       send: (serializedPacket) => rawAndroid.send(String(serializedPacket)),
       disconnect: () => rawAndroid.disconnect(),
+      getConnectedCount:
+        typeof rawAndroid.getConnectedCount === 'function'
+          ? () => Number(rawAndroid.getConnectedCount?.() ?? 0) || 0
+          : undefined,
     };
   }
   return null;
@@ -214,7 +330,7 @@ export function encodeSyncPacket(packet: LocalSyncPacket): string {
  * Returns null for malformed, oversized, or wrong-room payloads.
  */
 export function parseSyncPacket(raw: string, expectedRoomCode?: string): LocalSyncPacket | null {
-  if (typeof raw !== 'string' || raw.length === 0 || raw.length > 16384) return null;
+  if (typeof raw !== 'string' || raw.length === 0 || raw.length > 32768) return null;
   let data: unknown;
   try {
     data = JSON.parse(raw);
@@ -240,6 +356,25 @@ export function parseSyncPacket(raw: string, expectedRoomCode?: string): LocalSy
       return obj as unknown as HelloSyncPacket;
     case 'peer:leave':
       return obj as unknown as LeaveSyncPacket;
+    case 'live:state':
+      if (!obj.room || typeof obj.room !== 'object') return null;
+      return obj as unknown as LiveStateSyncPacket;
+    case 'live:device-choice':
+      if ((obj.splitCount !== 1 && obj.splitCount !== 2) || typeof obj.confirmed !== 'boolean') {
+        return null;
+      }
+      return obj as unknown as LiveDeviceChoicePacket;
+    case 'live:player-update':
+      if (obj.localIndex !== 0 && obj.localIndex !== 1) return null;
+      return obj as unknown as LivePlayerUpdatePacket;
+    case 'live:ping':
+      if (!isFiniteNumber(obj.clientSentMs)) return null;
+      return obj as unknown as LivePingPacket;
+    case 'live:pong':
+      if (!isSafeString(obj.targetPeerId, 48) || !isFiniteNumber(obj.clientSentMs) || !isFiniteNumber(obj.hostNowMs)) {
+        return null;
+      }
+      return obj as unknown as LivePongPacket;
     case 'kart:state':
       if (
         !isFiniteNumber(obj.playerSlot) ||
@@ -278,6 +413,14 @@ export function parseSyncPacket(raw: string, expectedRoomCode?: string): LocalSy
         return null;
       }
       return obj as unknown as RaceStartSyncPacket;
+    case 'race:finish':
+      if (!isFiniteNumber(obj.playerSlot) || !isFiniteNumber(obj.finishTimeSec)) {
+        return null;
+      }
+      return obj as unknown as RaceFinishSyncPacket;
+    case 'battle:state':
+      if (!isFiniteNumber(obj.battleTimeLeft)) return null;
+      return obj as unknown as BattleStateSyncPacket;
     case 'lobby:config':
       if (
         !isSafeString(obj.circuitId, 32) ||
@@ -395,6 +538,8 @@ export class LocalSyncClient {
   private session: LocalPeerSessionState;
   private role: LocalSyncRole = 'idle';
   private nativeProtocol: KartoucheNativeBridge['transport'] | null = null;
+  private nativePeerCount = 0;
+  private clockOffsetMs = 0;
   private statusText: string | null = null;
   private lastError: string | null = null;
   private lastDisplayName = 'Joueur';
@@ -404,6 +549,7 @@ export class LocalSyncClient {
   private windowHandler: ((e: Event) => void) | null = null;
   private connectedHandler: (() => void) | null = null;
   private disconnectedHandler: (() => void) | null = null;
+  private peerCountHandler: ((e: Event) => void) | null = null;
   private statusHandler: ((e: Event) => void) | null = null;
   private errorHandler: ((e: Event) => void) | null = null;
 
@@ -418,6 +564,29 @@ export class LocalSyncClient {
         const detail = (e as CustomEvent<string>).detail;
         const parsed = parseSyncPacket(detail, this.session.roomCode);
         if (!parsed) return;
+
+        // Handle lightweight clock-sync ping/pong directly in client
+        if (parsed.type === 'live:ping' && this.role === 'host') {
+          this.send({
+            type: 'live:pong',
+            roomCode: this.session.roomCode,
+            senderId: this.session.localPeerId,
+            seq: this.session.nextSeq(),
+            targetPeerId: parsed.senderId,
+            clientSentMs: parsed.clientSentMs,
+            hostNowMs: Date.now(),
+          });
+          return;
+        }
+        if (parsed.type === 'live:pong' && parsed.targetPeerId === this.session.localPeerId) {
+          const rtt = Math.max(0, Date.now() - parsed.clientSentMs);
+          if (rtt < 1200) {
+            const estimatedHostNow = parsed.hostNowMs + rtt * 0.5;
+            this.clockOffsetMs = Math.round(estimatedHostNow - Date.now());
+          }
+          return;
+        }
+
         const prevCount = this.session.getPeers().length;
         const res = this.session.applyPacket(parsed, Date.now());
         if (!res.accepted) return;
@@ -432,18 +601,49 @@ export class LocalSyncClient {
       };
       this.connectedHandler = () => {
         this.lastError = null;
+        this.nativePeerCount = Math.max(
+          this.nativePeerCount + 1,
+          this.bridge?.getConnectedCount?.() ?? 0
+        );
         if (this.role !== 'idle') {
           this.sendHello();
-          const t = window.setTimeout(() => {
-            if (this.role !== 'idle') this.sendHello();
+          if (this.role === 'guest') {
+            this.sendPing();
+          }
+          const t1 = window.setTimeout(() => {
+            if (this.role !== 'idle') {
+              this.sendHello();
+              if (this.role === 'guest') this.sendPing();
+            }
           }, 350);
-          this.retryTimers.push(t);
+          const t2 = window.setTimeout(() => {
+            if (this.role !== 'idle') {
+              this.sendHello();
+            }
+          }, 1100);
+          this.retryTimers.push(t1, t2);
         }
         this.emitSnapshot();
       };
       this.disconnectedHandler = () => {
-        this.session.pruneStalePeers(Date.now() + 10000, 1);
+        const reported = this.bridge?.getConnectedCount?.();
+        if (typeof reported === 'number' && Number.isFinite(reported)) {
+          this.nativePeerCount = Math.max(0, reported);
+        } else {
+          this.nativePeerCount = Math.max(0, this.nativePeerCount - 1);
+        }
+        if (this.nativePeerCount === 0) {
+          this.session.pruneStalePeers(Date.now() + 10000, 1);
+        }
         this.emitSnapshot();
+      };
+      this.peerCountHandler = (e: Event) => {
+        const raw = (e as CustomEvent<string>).detail;
+        const parsedCount = Number.parseInt(String(raw), 10);
+        if (Number.isFinite(parsedCount)) {
+          this.nativePeerCount = Math.max(0, parsedCount);
+          this.emitSnapshot();
+        }
       };
       this.statusHandler = (e: Event) => {
         const detail = (e as CustomEvent<string>).detail;
@@ -460,6 +660,7 @@ export class LocalSyncClient {
       window.addEventListener(NATIVE_PACKET_EVENT, this.windowHandler);
       window.addEventListener(NATIVE_CONNECTED_EVENT, this.connectedHandler);
       window.addEventListener(NATIVE_DISCONNECTED_EVENT, this.disconnectedHandler);
+      window.addEventListener(NATIVE_PEER_COUNT_EVENT, this.peerCountHandler);
       window.addEventListener(NATIVE_STATUS_EVENT, this.statusHandler);
       window.addEventListener(NATIVE_ERROR_EVENT, this.errorHandler);
     }
@@ -471,6 +672,10 @@ export class LocalSyncClient {
 
   getRoomCode(): string {
     return this.session.roomCode;
+  }
+
+  getClockOffsetMs(): number {
+    return this.clockOffsetMs;
   }
 
   nextSeq(): number {
@@ -487,13 +692,18 @@ export class LocalSyncClient {
 
   getSnapshot(): LocalSyncSnapshot {
     const peers = this.session.getPeers();
+    const sessionActive = Boolean(this.bridge && this.role !== 'idle');
+    const connected = sessionActive && (this.nativePeerCount > 0 || peers.length > 0);
     return {
       transport: this.bridge ? 'native-nearby' : 'offline-only',
       nativeProtocol: this.nativeProtocol,
       role: this.role,
       roomCode: this.session.roomCode,
       peers,
-      connected: Boolean(this.bridge && this.role !== 'idle'),
+      sessionActive,
+      nativePeerCount: this.nativePeerCount,
+      connected,
+      clockOffsetMs: this.clockOffsetMs,
       statusText: this.statusText,
       lastError: this.lastError,
     };
@@ -522,6 +732,14 @@ export class LocalSyncClient {
     this.heartbeatId = window.setInterval(() => {
       if (this.role === 'idle' || !this.bridge) return;
       this.sendHello();
+      if (this.role === 'guest') {
+        this.sendPing();
+      }
+      const prevLen = this.session.getPeers().length;
+      this.session.pruneStalePeers(Date.now(), 9500);
+      if (this.session.getPeers().length !== prevLen) {
+        this.emitSnapshot();
+      }
     }, 2000);
   }
 
@@ -542,12 +760,14 @@ export class LocalSyncClient {
   async host(displayName: string, deviceIndex = 0): Promise<boolean> {
     if (!this.bridge) return false;
     this.lastError = null;
+    this.nativePeerCount = 0;
+    this.clockOffsetMs = 0;
     this.statusText = 'Ouverture du salon local…';
-    this.lastDisplayName = displayName.slice(0, 24);
+    this.lastDisplayName = displayName.slice(0, 24) || 'Hôte';
     this.lastDeviceIndex = deviceIndex;
-    await this.bridge.startHost(this.session.roomCode, this.lastDisplayName);
     this.role = 'host';
-    this.sendHello();
+    this.session = new LocalPeerSessionState(this.session.localPeerId, this.session.roomCode);
+    await this.bridge.startHost(this.session.roomCode, this.lastDisplayName);
     this.startHeartbeat();
     this.emitSnapshot();
     return true;
@@ -556,12 +776,14 @@ export class LocalSyncClient {
   async join(displayName: string, deviceIndex = 1): Promise<boolean> {
     if (!this.bridge) return false;
     this.lastError = null;
+    this.nativePeerCount = 0;
+    this.clockOffsetMs = 0;
     this.statusText = 'Recherche de l’hôte…';
-    this.lastDisplayName = displayName.slice(0, 24);
+    this.lastDisplayName = displayName.slice(0, 24) || 'Invité';
     this.lastDeviceIndex = deviceIndex;
-    await this.bridge.startJoin(this.session.roomCode, this.lastDisplayName);
     this.role = 'guest';
-    this.sendHello();
+    this.session = new LocalPeerSessionState(this.session.localPeerId, this.session.roomCode);
+    await this.bridge.startJoin(this.session.roomCode, this.lastDisplayName);
     this.startHeartbeat();
     this.emitSnapshot();
     return true;
@@ -578,11 +800,22 @@ export class LocalSyncClient {
     });
   }
 
+  sendPing(): void {
+    if (!this.bridge || this.role !== 'guest') return;
+    this.send({
+      type: 'live:ping',
+      roomCode: this.session.roomCode,
+      senderId: this.session.localPeerId,
+      seq: this.session.nextSeq(),
+      clientSentMs: Date.now(),
+    });
+  }
+
   send(packet: LocalSyncPacket): boolean {
     if (!this.bridge || this.role === 'idle') return false;
     if (
       packet.type === 'kart:state' &&
-      !this.session.canSendState(Date.now(), 66, String(packet.playerSlot))
+      !this.session.canSendState(Date.now(), 55, String(packet.playerSlot))
     ) {
       return false;
     }
@@ -590,7 +823,7 @@ export class LocalSyncClient {
     return true;
   }
 
-  sendReliable(packet: LocalSyncPacket, repeats = 3, gapMs = 160): boolean {
+  sendReliable(packet: LocalSyncPacket, repeats = 3, gapMs = 150): boolean {
     if (!this.bridge || this.role === 'idle') return false;
     const serialized = encodeSyncPacket(packet);
     this.bridge.send(serialized);
@@ -622,6 +855,8 @@ export class LocalSyncClient {
       await this.bridge.disconnect();
     }
     this.role = 'idle';
+    this.nativePeerCount = 0;
+    this.clockOffsetMs = 0;
     this.statusText = null;
     this.lastError = null;
     this.session = new LocalPeerSessionState(this.session.localPeerId, this.session.roomCode);
@@ -643,6 +878,10 @@ export class LocalSyncClient {
       if (this.disconnectedHandler) {
         window.removeEventListener(NATIVE_DISCONNECTED_EVENT, this.disconnectedHandler);
         this.disconnectedHandler = null;
+      }
+      if (this.peerCountHandler) {
+        window.removeEventListener(NATIVE_PEER_COUNT_EVENT, this.peerCountHandler);
+        this.peerCountHandler = null;
       }
       if (this.statusHandler) {
         window.removeEventListener(NATIVE_STATUS_EVENT, this.statusHandler);

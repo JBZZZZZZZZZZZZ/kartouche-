@@ -2,6 +2,52 @@ export type GameScreenState = 'title' | 'playing' | 'paused' | 'gameover';
 
 export type GameMode = 'grand-prix' | 'single' | 'split' | 'time-trial' | 'battle';
 
+export type LiveLobbyMode = 'battle' | 'grand-prix' | 'single';
+
+export type LiveRoomPhase =
+  | 'mode-select'
+  | 'split-choice'
+  | 'player-select'
+  | 'countdown'
+  | 'racing'
+  | 'results';
+
+export interface LiveDeviceState {
+  peerId: string;
+  deviceIndex: number;
+  label: string;
+  isHost: boolean;
+  splitCount: 1 | 2;
+  splitConfirmed: boolean;
+  playerSlots: number[];
+  lastSeenMs: number;
+}
+
+export interface LivePlayerSlotState {
+  slot: number;
+  peerId: string;
+  name: string;
+  characterId: string;
+  kartId: string;
+  ready: boolean;
+}
+
+export interface LiveRoomState {
+  version: number;
+  roomCode: string;
+  hostPeerId: string;
+  phase: LiveRoomPhase;
+  mode: LiveLobbyMode;
+  battleVariant: BattleVariant;
+  selectedCupId: CupId;
+  circuitId: string;
+  engineClass: EngineClass;
+  lapsCount: number;
+  devices: LiveDeviceState[];
+  players: LivePlayerSlotState[];
+  updatedAtMs: number;
+}
+
 export type BattleVariant = 'balloon' | 'coins' | 'shine' | 'bob-omb';
 
 export type EngineClass = '50cc' | '100cc' | '150cc' | 'mirror' | '200cc';

@@ -2,14 +2,20 @@ package com.kartouche.offline;
 
 import android.Manifest;
 import android.app.Activity;
+import android.bluetooth.BluetoothAdapter;
+import android.bluetooth.BluetoothManager;
+import android.content.Context;
 import android.content.pm.PackageManager;
 import android.os.Build;
+import android.os.Handler;
+import android.os.Looper;
 import android.webkit.JavascriptInterface;
 import android.webkit.WebView;
 
 import androidx.core.app.ActivityCompat;
 import androidx.core.content.ContextCompat;
 
+import com.google.android.gms.common.api.ApiException;
 import com.google.android.gms.nearby.Nearby;
 import com.google.android.gms.nearby.connection.AdvertisingOptions;
 import com.google.android.gms.nearby.connection.ConnectionInfo;
@@ -41,15 +47,21 @@ import java.util.Set;
 public class NearbyBridgePlugin {
     public static final int PERMISSION_REQUEST_CODE = 4401;
     private static final String SERVICE_PREFIX = "com.kartouche.offline.";
+    private static final int MAX_PAYLOAD_BYTES = 32768;
 
     private final Activity activity;
     private final WebView webView;
     private final ConnectionsClient client;
+    private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private final Set<String> connectedEndpoints = Collections.synchronizedSet(new HashSet<>());
+    private final Set<String> pendingEndpoints = Collections.synchronizedSet(new HashSet<>());
 
     private volatile boolean isHost = false;
     private volatile boolean isConnecting = false;
+    private volatile int sessionGen = 0;
+    private volatile long lastSendErrorAtMs = 0L;
     private volatile String currentDisplayName = "Kartouche";
+    private volatile String currentRoomCode = "VOL404";
     private volatile Runnable pendingAction = null;
 
     private final PayloadCallback payloadCallback = new PayloadCallback() {
@@ -57,7 +69,7 @@ public class NearbyBridgePlugin {
         public void onPayloadReceived(String endpointId, Payload payload) {
             if (payload.getType() != Payload.Type.BYTES) return;
             byte[] bytes = payload.asBytes();
-            if (bytes == null) return;
+            if (bytes == null || bytes.length == 0 || bytes.length > MAX_PAYLOAD_BYTES) return;
             String json = new String(bytes, StandardCharsets.UTF_8);
 
             dispatchWindowEvent("kartouche:native-packet", json);
@@ -76,21 +88,31 @@ public class NearbyBridgePlugin {
     private final ConnectionLifecycleCallback connectionLifecycleCallback = new ConnectionLifecycleCallback() {
         @Override
         public void onConnectionInitiated(String endpointId, ConnectionInfo info) {
+            pendingEndpoints.add(endpointId);
             dispatchWindowEvent("kartouche:native-status", "Connexion avec " + info.getEndpointName() + "…");
-            client.acceptConnection(endpointId, payloadCallback);
+            client.acceptConnection(endpointId, payloadCallback)
+                .addOnFailureListener(err -> {
+                    pendingEndpoints.remove(endpointId);
+                    isConnecting = false;
+                    dispatchWindowEvent("kartouche:native-error", formatNearbyError("Acceptation refusée", err));
+                });
         }
 
         @Override
         public void onConnectionResult(String endpointId, ConnectionResolution result) {
+            pendingEndpoints.remove(endpointId);
             isConnecting = false;
             int code = result.getStatus().getStatusCode();
             if (code == ConnectionsStatusCodes.STATUS_OK) {
                 connectedEndpoints.add(endpointId);
                 int count = connectedEndpoints.size();
+                emitPeerCount(count);
                 dispatchWindowEvent("kartouche:native-status", "Relié à " + count + " appareil(s)");
                 dispatchWindowEvent("kartouche:native-connected", endpointId);
             } else if (code == ConnectionsStatusCodes.STATUS_CONNECTION_REJECTED) {
                 dispatchWindowEvent("kartouche:native-error", "Connexion refusée par l'appareil proche.");
+            } else if (code == ConnectionsStatusCodes.STATUS_ENDPOINT_IO_ERROR) {
+                dispatchWindowEvent("kartouche:native-error", "Liaison interrompue. Rapprochez les téléphones et réessayez.");
             } else {
                 dispatchWindowEvent("kartouche:native-error", "Échec de liaison locale (code " + code + ").");
             }
@@ -98,8 +120,11 @@ public class NearbyBridgePlugin {
 
         @Override
         public void onDisconnected(String endpointId) {
+            pendingEndpoints.remove(endpointId);
             connectedEndpoints.remove(endpointId);
+            isConnecting = false;
             int count = connectedEndpoints.size();
+            emitPeerCount(count);
             dispatchWindowEvent(
                 "kartouche:native-status",
                 count > 0 ? "Relié à " + count + " appareil(s)" : "Appareil déconnecté — en attente…"
@@ -111,22 +136,23 @@ public class NearbyBridgePlugin {
     private final EndpointDiscoveryCallback endpointDiscoveryCallback = new EndpointDiscoveryCallback() {
         @Override
         public void onEndpointFound(String endpointId, DiscoveredEndpointInfo info) {
-            if (isHost || isConnecting || connectedEndpoints.contains(endpointId)) return;
+            if (isHost || isConnecting || connectedEndpoints.contains(endpointId) || pendingEndpoints.contains(endpointId)) {
+                return;
+            }
             isConnecting = true;
+            final int gen = sessionGen;
             dispatchWindowEvent("kartouche:native-status", "Hôte trouvé (" + info.getEndpointName() + "), connexion…");
             client.requestConnection(currentDisplayName, endpointId, connectionLifecycleCallback)
                 .addOnFailureListener(err -> {
+                    if (gen != sessionGen) return;
                     isConnecting = false;
-                    String msg = err.getLocalizedMessage();
-                    dispatchWindowEvent(
-                        "kartouche:native-error",
-                        "Impossible de joindre l'hôte : " + (msg != null ? msg : "erreur inconnue")
-                    );
+                    dispatchWindowEvent("kartouche:native-error", formatNearbyError("Impossible de joindre l'hôte", err));
                 });
         }
 
         @Override
         public void onEndpointLost(String endpointId) {
+            pendingEndpoints.remove(endpointId);
             if (!connectedEndpoints.contains(endpointId)) {
                 isConnecting = false;
             }
@@ -140,33 +166,51 @@ public class NearbyBridgePlugin {
     }
 
     @JavascriptInterface
+    public int getConnectedCount() {
+        return connectedEndpoints.size();
+    }
+
+    @JavascriptInterface
     public void startHost(String roomCode, String displayName) {
         String safeRoom = sanitizeRoom(roomCode);
         String safeName = sanitizeName(displayName, "Hôte");
+        this.currentRoomCode = safeRoom;
         this.currentDisplayName = safeName;
         this.isHost = true;
         this.isConnecting = false;
+        final int gen = ++sessionGen;
 
         ensurePermissionsOrRun(() -> {
-            stopNearbyInternal();
-            dispatchWindowEvent("kartouche:native-status", "Salon " + safeRoom + " ouvert — en attente…");
-            AdvertisingOptions options = new AdvertisingOptions.Builder()
-                .setStrategy(Strategy.P2P_STAR)
-                .build();
-            client.startAdvertising(
-                safeName,
-                SERVICE_PREFIX + safeRoom,
-                connectionLifecycleCallback,
-                options
-            ).addOnSuccessListener(unused ->
-                dispatchWindowEvent("kartouche:native-status", "Salon " + safeRoom + " visible — en attente…")
-            ).addOnFailureListener(err -> {
-                String msg = err.getLocalizedMessage();
+            if (!isBluetoothEnabled()) {
                 dispatchWindowEvent(
                     "kartouche:native-error",
-                    "Échec de création du salon local : " + (msg != null ? msg : "vérifiez le Bluetooth")
+                    "Activez le Bluetooth sur ce téléphone puis réessayez."
                 );
-            });
+                return;
+            }
+            stopNearbyInternal();
+            emitPeerCount(0);
+            dispatchWindowEvent("kartouche:native-status", "Préparation du salon " + safeRoom + "…");
+
+            // Court délai pour laisser Google Play Services terminer l'arrêt asynchrone précédent
+            mainHandler.postDelayed(() -> {
+                if (gen != sessionGen || !isHost) return;
+                AdvertisingOptions options = new AdvertisingOptions.Builder()
+                    .setStrategy(Strategy.P2P_STAR)
+                    .build();
+                client.startAdvertising(
+                    safeName,
+                    SERVICE_PREFIX + safeRoom,
+                    connectionLifecycleCallback,
+                    options
+                ).addOnSuccessListener(unused -> {
+                    if (gen != sessionGen) return;
+                    dispatchWindowEvent("kartouche:native-status", "Salon " + safeRoom + " ouvert — en attente…");
+                }).addOnFailureListener(err -> {
+                    if (gen != sessionGen) return;
+                    dispatchWindowEvent("kartouche:native-error", formatNearbyError("Échec d'ouverture du salon", err));
+                });
+            }, 140);
         });
     }
 
@@ -174,50 +218,74 @@ public class NearbyBridgePlugin {
     public void startJoin(String roomCode, String displayName) {
         String safeRoom = sanitizeRoom(roomCode);
         String safeName = sanitizeName(displayName, "Invité");
+        this.currentRoomCode = safeRoom;
         this.currentDisplayName = safeName;
         this.isHost = false;
         this.isConnecting = false;
+        final int gen = ++sessionGen;
 
         ensurePermissionsOrRun(() -> {
-            stopNearbyInternal();
-            dispatchWindowEvent("kartouche:native-status", "Recherche du salon " + safeRoom + "…");
-            DiscoveryOptions options = new DiscoveryOptions.Builder()
-                .setStrategy(Strategy.P2P_STAR)
-                .build();
-            client.startDiscovery(
-                SERVICE_PREFIX + safeRoom,
-                endpointDiscoveryCallback,
-                options
-            ).addOnSuccessListener(unused ->
-                dispatchWindowEvent("kartouche:native-status", "Recherche active pour " + safeRoom + "…")
-            ).addOnFailureListener(err -> {
-                String msg = err.getLocalizedMessage();
+            if (!isBluetoothEnabled()) {
                 dispatchWindowEvent(
                     "kartouche:native-error",
-                    "Échec de recherche d'appareils proches : " + (msg != null ? msg : "vérifiez le Bluetooth")
+                    "Activez le Bluetooth sur ce téléphone puis réessayez."
                 );
-            });
+                return;
+            }
+            stopNearbyInternal();
+            emitPeerCount(0);
+            dispatchWindowEvent("kartouche:native-status", "Recherche du salon " + safeRoom + "…");
+
+            mainHandler.postDelayed(() -> {
+                if (gen != sessionGen || isHost) return;
+                DiscoveryOptions options = new DiscoveryOptions.Builder()
+                    .setStrategy(Strategy.P2P_STAR)
+                    .build();
+                client.startDiscovery(
+                    SERVICE_PREFIX + safeRoom,
+                    endpointDiscoveryCallback,
+                    options
+                ).addOnSuccessListener(unused -> {
+                    if (gen != sessionGen) return;
+                    dispatchWindowEvent("kartouche:native-status", "Recherche active pour " + safeRoom + "…");
+                }).addOnFailureListener(err -> {
+                    if (gen != sessionGen) return;
+                    dispatchWindowEvent("kartouche:native-error", formatNearbyError("Échec de recherche Bluetooth", err));
+                });
+            }, 140);
         });
     }
 
     @JavascriptInterface
     public void send(String serializedPacket) {
         if (serializedPacket == null || serializedPacket.isEmpty()) return;
-        List<String> targets;
+        final byte[] bytes = serializedPacket.getBytes(StandardCharsets.UTF_8);
+        if (bytes.length > MAX_PAYLOAD_BYTES) return;
+        final List<String> targets;
         synchronized (connectedEndpoints) {
             if (connectedEndpoints.isEmpty()) return;
             targets = new ArrayList<>(connectedEndpoints);
         }
-        byte[] bytes = serializedPacket.getBytes(StandardCharsets.UTF_8);
-        client.sendPayload(targets, Payload.fromBytes(bytes));
+        activity.runOnUiThread(() -> {
+            client.sendPayload(targets, Payload.fromBytes(bytes))
+                .addOnFailureListener(err -> {
+                    long now = System.currentTimeMillis();
+                    if (now - lastSendErrorAtMs > 2500L) {
+                        lastSendErrorAtMs = now;
+                        dispatchWindowEvent("kartouche:native-error", formatNearbyError("Envoi interrompu", err));
+                    }
+                });
+        });
     }
 
     @JavascriptInterface
     public void disconnect() {
+        sessionGen += 1;
         activity.runOnUiThread(() -> {
             stopNearbyInternal();
             isHost = false;
             isConnecting = false;
+            emitPeerCount(0);
             dispatchWindowEvent("kartouche:native-status", "Déconnecté");
         });
     }
@@ -240,19 +308,30 @@ public class NearbyBridgePlugin {
         } else if (!allGranted) {
             dispatchWindowEvent(
                 "kartouche:native-error",
-                "Autorisez le Bluetooth / Appareils à proximité dans les réglages Android."
+                "Autorisez le Bluetooth et les Appareils à proximité dans les réglages Android."
             );
         }
     }
 
     public void cleanup() {
+        sessionGen += 1;
         stopNearbyInternal();
     }
 
     private void stopNearbyInternal() {
-        client.stopAdvertising();
-        client.stopDiscovery();
-        client.stopAllEndpoints();
+        try {
+            client.stopAdvertising();
+        } catch (Exception ignored) {
+        }
+        try {
+            client.stopDiscovery();
+        } catch (Exception ignored) {
+        }
+        try {
+            client.stopAllEndpoints();
+        } catch (Exception ignored) {
+        }
+        pendingEndpoints.clear();
         connectedEndpoints.clear();
     }
 
@@ -268,6 +347,45 @@ public class NearbyBridgePlugin {
         if (!others.isEmpty()) {
             client.sendPayload(others, Payload.fromBytes(bytes));
         }
+    }
+
+    private void emitPeerCount(int count) {
+        dispatchWindowEvent("kartouche:native-peer-count", String.valueOf(Math.max(0, count)));
+    }
+
+    private boolean isBluetoothEnabled() {
+        try {
+            BluetoothManager bm = (BluetoothManager) activity.getSystemService(Context.BLUETOOTH_SERVICE);
+            BluetoothAdapter adapter = bm != null ? bm.getAdapter() : BluetoothAdapter.getDefaultAdapter();
+            if (adapter == null) return true;
+            return adapter.isEnabled();
+        } catch (SecurityException ignored) {
+            return true;
+        }
+    }
+
+    private String formatNearbyError(String prefix, Exception err) {
+        if (err instanceof ApiException) {
+            int code = ((ApiException) err).getStatusCode();
+            if (code == 8025) {
+                return "Activez la Localisation (GPS) et le Bluetooth sur Android pour détecter les téléphones.";
+            }
+            if (code == ConnectionsStatusCodes.STATUS_ALREADY_ADVERTISING) {
+                return "Salon déjà ouvert — touchez Déconnecter puis réessayez.";
+            }
+            if (code == ConnectionsStatusCodes.STATUS_ALREADY_DISCOVERING) {
+                return "Recherche déjà en cours — patientez quelques secondes.";
+            }
+            if (code == ConnectionsStatusCodes.STATUS_BLUETOOTH_ERROR) {
+                return "Erreur Bluetooth : vérifiez qu'il est activé sur les téléphones.";
+            }
+            if (code == 8030 || code == 8031 || code == 8032 || code == 8033 || code == 8034) {
+                return "Autorisez le Bluetooth / Appareils à proximité dans les réglages Android.";
+            }
+            return prefix + " (code " + code + ").";
+        }
+        String msg = err != null ? err.getLocalizedMessage() : null;
+        return prefix + " : " + (msg != null && !msg.isEmpty() ? msg : "vérifiez le Bluetooth");
     }
 
     private void ensurePermissionsOrRun(Runnable action) {

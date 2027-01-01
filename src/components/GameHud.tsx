@@ -185,7 +185,11 @@ const SwipeItemButton: React.FC<SwipeItemButtonProps> = ({
     e.preventDefault();
     e.currentTarget.blur();
     if (!canUse) return;
-    e.currentTarget.setPointerCapture(e.pointerId);
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      // Ignore capture errors on synthetic events
+    }
     startRef.current = { y: e.clientY, active: true };
     setDragDir('none');
   };
@@ -194,39 +198,59 @@ const SwipeItemButton: React.FC<SwipeItemButtonProps> = ({
     if (!startRef.current.active) return;
     let dy = e.clientY - startRef.current.y;
     if (rotated) dy = -dy;
-    if (isThrowable && dy < -16) {
+    if (isThrowable && dy < -11) {
       setDragDir('forward');
-    } else if (isThrowable && dy > 16) {
+    } else if (isThrowable && dy > 11) {
       setDragDir('backward');
     } else {
       setDragDir('none');
     }
   };
 
-  const handlePointerEnd = (e: React.PointerEvent<HTMLButtonElement>) => {
+  const finishPointer = (clientY: number) => {
     if (!startRef.current.active) return;
     startRef.current.active = false;
-    let dy = e.clientY - startRef.current.y;
+    let dy = clientY - startRef.current.y;
     if (rotated) dy = -dy;
     const chosenDir: ItemThrowDirection =
-      isThrowable && dy < -16 ? 'forward' : isThrowable && dy > 16 ? 'backward' : 'auto';
+      isThrowable && dy < -11 ? 'forward' : isThrowable && dy > 11 ? 'backward' : 'auto';
     setDragDir('none');
     if (canUse) onTrigger(localIdx, chosenDir);
   };
 
+  const handlePointerEnd = (e: React.PointerEvent<HTMLButtonElement>) => {
+    finishPointer(e.clientY);
+  };
+
+  const handleQuickThrow = (dir: ItemThrowDirection) => (e: React.PointerEvent<HTMLButtonElement>) => {
+    e.preventDefault();
+    e.stopPropagation();
+    e.currentTarget.blur();
+    if (!canUse) return;
+    startRef.current.active = false;
+    setDragDir('none');
+    onTrigger(localIdx, dir);
+  };
+
   return (
     <div className="relative flex flex-col items-center justify-center">
-      {/* Live directional throw indicator during swipe UP */}
+      {/* Tappable + swipe-responsive forward throw button */}
       {isThrowable && canUse && (
-        <div
-          aria-hidden="true"
-          className={`pointer-events-none absolute -top-5 flex items-center gap-0.5 text-[9px] font-black tracking-wider hud-stroke-sm transition-all ${
-            dragDir === 'forward' ? 'scale-110 text-amber-300 opacity-100' : 'text-white/55 opacity-70'
+        <button
+          type="button"
+          tabIndex={-1}
+          onPointerDown={handleQuickThrow('forward')}
+          aria-label="Lancer vers l'avant"
+          title="Lancer vers l'avant (↑ + E)"
+          className={`touch-game pointer-events-auto absolute -top-7 z-10 inline-flex items-center gap-0.5 rounded-full border px-2 py-0.5 text-[9px] font-black tracking-wider transition-all cursor-pointer ${
+            dragDir === 'forward'
+              ? 'scale-110 border-amber-300 bg-amber-400 text-slate-950 shadow'
+              : 'border-white/35 bg-slate-950/65 text-amber-200 hover:border-amber-300 hover:bg-amber-400 hover:text-slate-950'
           }`}
         >
-          <ChevronUp className="h-3.5 w-3.5" />
-          {dragDir === 'forward' && <span>AVANT</span>}
-        </div>
+          <ChevronUp className="h-3 w-3 shrink-0" />
+          <span>{dragDir === 'forward' || !compact ? 'AV' : '▲'}</span>
+        </button>
       )}
 
       <button
@@ -236,6 +260,7 @@ const SwipeItemButton: React.FC<SwipeItemButtonProps> = ({
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerEnd}
+        onLostPointerCapture={handlePointerEnd}
         onPointerCancel={() => {
           startRef.current.active = false;
           setDragDir('none');
@@ -289,17 +314,23 @@ const SwipeItemButton: React.FC<SwipeItemButtonProps> = ({
         )}
       </button>
 
-      {/* Live directional throw indicator during swipe DOWN */}
+      {/* Tappable + swipe-responsive backward throw button */}
       {isThrowable && canUse && (
-        <div
-          aria-hidden="true"
-          className={`pointer-events-none absolute -bottom-5 flex items-center gap-0.5 text-[9px] font-black tracking-wider hud-stroke-sm transition-all ${
-            dragDir === 'backward' ? 'scale-110 text-rose-300 opacity-100' : 'text-white/55 opacity-70'
+        <button
+          type="button"
+          tabIndex={-1}
+          onPointerDown={handleQuickThrow('backward')}
+          aria-label="Lancer vers l'arrière"
+          title="Lancer vers l'arrière (↓ + E)"
+          className={`touch-game pointer-events-auto absolute -bottom-7 z-10 inline-flex items-center gap-0.5 rounded-full border px-2 py-0.5 text-[9px] font-black tracking-wider transition-all cursor-pointer ${
+            dragDir === 'backward'
+              ? 'scale-110 border-rose-300 bg-rose-500 text-white shadow'
+              : 'border-white/35 bg-slate-950/65 text-rose-200 hover:border-rose-300 hover:bg-rose-500 hover:text-white'
           }`}
         >
-          <ChevronDown className="h-3.5 w-3.5" />
-          {dragDir === 'backward' && <span>ARRIÈRE</span>}
-        </div>
+          <ChevronDown className="h-3 w-3 shrink-0" />
+          <span>{dragDir === 'backward' || !compact ? 'AR' : '▼'}</span>
+        </button>
       )}
     </div>
   );
@@ -622,7 +653,7 @@ export const GameHud: React.FC<GameHudProps> = React.memo(({
     ) : null;
 
     const itemBtnEl =
-      showItemButton && hud && mode !== 'time-trial' ? (
+      showItemButton && hud ? (
         <SwipeItemButton
           hud={hud}
           localIdx={localIdx}
@@ -1038,7 +1069,7 @@ export const GameHud: React.FC<GameHudProps> = React.memo(({
             </div>
           </div>
 
-          {mode !== 'time-trial' && !isTouchDevice && renderItemSlot(p1, 0, false)}
+          {!isTouchDevice && renderItemSlot(p1, 0, false)}
 
           <div className="hidden pt-1 sm:block">
             <div className="font-mono-num text-lg font-bold text-white hud-stroke">
