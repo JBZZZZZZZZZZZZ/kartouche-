@@ -2,6 +2,7 @@ package com.kartouche.offline;
 
 import android.os.Build;
 import android.os.Bundle;
+import android.content.pm.ActivityInfo;
 import android.view.View;
 import android.view.WindowManager;
 import android.webkit.WebView;
@@ -51,6 +52,8 @@ public class MainActivity extends BridgeActivity {
     @Override
     public void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        // Keep Kartouche in portrait: phone tilt must never rotate the game view.
+        setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_PORTRAIT);
         enableImmersiveMode();
 
         WebView webView = getBridge().getWebView();
