@@ -59,6 +59,7 @@ import {
   computeMinimapPoints,
   computeTrackHeading,
   findNearestTrackSample,
+  getTrackBankAngle,
   getTrackSurfaceHeight,
   normalizeAngleDiff,
   sampleTrackAtT,
@@ -3488,7 +3489,18 @@ export class KartEngine {
       const k = this.karts[i];
       const rig = this.rigs[i];
       rig.root.position.set(k.x, k.y, k.z);
-      rig.root.rotation.y = k.heading;
+      const roadSample = isBattle
+        ? undefined
+        : this.samples[Math.floor(k.trackT * this.samples.length) % this.samples.length];
+      const roadSignedLateral = roadSample
+        ? (k.x - roadSample.x) * roadSample.rx + (k.z - roadSample.z) * roadSample.rz
+        : 0;
+      // Bank the complete rig (including wheels) with the road while grounded.
+      // Steering/drift lean remains a separate body-only animation below.
+      const roadBankAngle = roadSample && k.grounded && k.onRoad
+        ? getTrackBankAngle(roadSample)
+        : 0;
+      rig.root.rotation.set(0, k.heading, roadBankAngle, 'YXZ');
 
       const sScale = k.shrinkTimer > 0 ? 0.62 : 1.0;
       rig.root.scale.setScalar(sScale);
@@ -3538,16 +3550,10 @@ export class KartEngine {
       const squishXZ = k.squishTimer > 0 ? 1.24 : 1.0;
       rig.bodyTilt.scale.set(squishXZ, squishY, squishXZ);
 
-      const shadowSample = isBattle
-        ? undefined
-        : this.samples[Math.floor(k.trackT * this.samples.length) % this.samples.length];
-      const signedLateral = shadowSample
-        ? (k.x - shadowSample.x) * shadowSample.rx + (k.z - shadowSample.z) * shadowSample.rz
-        : 0;
       const groundY = isBattle
         ? 0
-        : shadowSample
-        ? getTrackSurfaceHeight(shadowSample, signedLateral, this.circuit.roadHalfWidth)
+        : roadSample
+        ? getTrackSurfaceHeight(roadSample, roadSignedLateral, this.circuit.roadHalfWidth)
         : k.y;
       rig.shadowDisc.position.y = Math.max(-3, -Math.max(0, k.y - groundY) + 0.05);
 
