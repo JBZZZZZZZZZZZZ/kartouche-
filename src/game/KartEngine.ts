@@ -987,7 +987,11 @@ export class KartEngine {
         rig.nameTag = tag;
       }
       rig.root.position.set(ks.x, ks.y, ks.z);
-      rig.root.rotation.y = ks.heading;
+      const spawnNear = !isBattle ? findNearestTrackSample(this.samples, ks.x, ks.z) : undefined;
+      const spawnBank = spawnNear && spawnNear.distXZ <= this.circuit.roadHalfWidth + 0.9
+        ? getTrackBankAngle(spawnNear.sample)
+        : 0;
+      rig.root.rotation.set(0, ks.heading, spawnBank, 'YXZ');
       this.scene.add(rig.root);
 
       this.karts.push(ks);
@@ -2923,7 +2927,11 @@ export class KartEngine {
           }
         }
         this.ghostRig.root.position.set(g.x, g.y, g.z);
-        this.ghostRig.root.rotation.y = g.heading;
+        const ghostNear = findNearestTrackSample(this.samples, g.x, g.z);
+        const ghostBank = ghostNear.distXZ <= this.circuit.roadHalfWidth + 0.9
+          ? getTrackBankAngle(ghostNear.sample)
+          : 0;
+        this.ghostRig.root.rotation.set(0, g.heading, ghostBank, 'YXZ');
       }
     }
 
