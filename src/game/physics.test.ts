@@ -149,7 +149,7 @@ test('banked road physics matches the rendered road cross-slope', () => {
   const angle = getTrackBankAngle(sample);
   const leftY = getTrackSurfaceHeight(sample, -circuit.roadHalfWidth, circuit.roadHalfWidth);
   const rightY = getTrackSurfaceHeight(sample, circuit.roadHalfWidth, circuit.roadHalfWidth);
-  const expectedDifference = 2 * Math.sin(angle) * circuit.roadHalfWidth * 0.45;
+  const expectedDifference = 2 * Math.tan(angle) * circuit.roadHalfWidth;
 
   assert.ok(Math.abs(angle) > 0.001, 'test sample should contain a visible road bank');
   assert.ok(Math.abs((rightY - leftY) - expectedDifference) < 0.0001);
