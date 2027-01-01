@@ -290,7 +290,7 @@ export function findNearestTrackSample(
   const rightLength = Math.hypot(rawRightX, rawRightZ) || 1;
   const rawTangentLength = Math.hypot(lerp(a.tx, b.tx), lerp(a.ty, b.ty), lerp(a.tz, b.tz)) || 1;
   const sample: TrackSample = {
-    t: (bestSegment + bestAlpha) / n,
+    t: ((bestSegment + bestAlpha) % n) / n,
     x: lerp(a.x, b.x),
     y: lerp(a.y, b.y),
     z: lerp(a.z, b.z),
