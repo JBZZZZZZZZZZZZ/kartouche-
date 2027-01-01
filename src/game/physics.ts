@@ -1421,10 +1421,8 @@ export function resolveKartCollisions(karts: KartPhysicsState[]): { a: number; b
         setKartWorldVelocity(a, velocityA.x, velocityA.z);
         setKartWorldVelocity(b, velocityB.x, velocityB.z);
 
-        if (impulse > 14) {
-          if (a.invulnTimer <= 0) a.spinoutTimer = Math.max(a.spinoutTimer, 0.24);
-          if (b.invulnTimer <= 0) b.spinoutTimer = Math.max(b.spinoutTimer, 0.24);
-        }
+        // Ordinary kart-to-kart impacts exchange momentum but never yaw the vehicle
+        // into a spinout. Directional control must remain with the player after contact.
       }
 
       const strength = Math.max(
