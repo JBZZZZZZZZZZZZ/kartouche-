@@ -466,7 +466,6 @@ function buildRoadRibbonWithKerbs(
     const prevS = samples[(idxSample - 3 + n) % n];
     const s = samples[idxSample];
     const aheadS = samples[(idxSample + 3) % n];
-    const nextS = samples[(idxSample + 1) % n];
     const bankLift = Math.sin(s.bank) * halfWidth * 0.45;
     const lx = s.x - s.rx * halfWidth;
     const lz = s.z - s.rz * halfWidth;
@@ -576,7 +575,8 @@ function buildRoadRibbonWithKerbs(
     }
 
     // Leave a real opening in the deck, kerbs, shoulder and guardrails at each bridge break.
-    if (i < n && !isTInZone(s.t, dropZones) && !isTInZone(nextS.t, dropZones)) {
+    // Classify each rendered segment by its midpoint; endpoint checks widened the bridge gap by a full segment on both sides.
+    if (i < n && !isTInZone((i + 0.5) / n, dropZones)) {
       const a = i * 2;
       indices.push(a, a + 1, a + 2, a + 1, a + 3, a + 2);
       grooveIdx.push(a, a + 1, a + 2, a + 1, a + 3, a + 2);
