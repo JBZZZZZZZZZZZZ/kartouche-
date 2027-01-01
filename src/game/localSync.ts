@@ -39,6 +39,7 @@ export interface CompactKartStatePacket {
   boosting: boolean;
   wheelieAngle?: number;
   trickAnimTimer?: number;
+  fallen?: boolean;
   lap: number;
   coins: number;
   battleBalloons: number;
@@ -444,6 +445,7 @@ export function parseSyncPacket(raw: string, expectedRoomCode?: string): LocalSy
         !isFiniteNumber(obj.lap) ||
         !isFiniteNumber(obj.coins) ||
         ('wheelieAngle' in obj && (!isFiniteNumber(obj.wheelieAngle) || Math.abs(obj.wheelieAngle) > 0.6)) ||
+        ('fallen' in obj && typeof obj.fallen !== 'boolean') ||
         ('trickAnimTimer' in obj &&
           (!isFiniteNumber(obj.trickAnimTimer) || obj.trickAnimTimer < 0 || obj.trickAnimTimer > 0.6))
       ) {
