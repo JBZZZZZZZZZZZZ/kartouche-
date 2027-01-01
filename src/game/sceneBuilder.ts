@@ -1104,7 +1104,13 @@ function addUniversalTracksideDecor(
     roughness: 0.92,
   });
   const rockCount = isSoftwareGl ? 24 : 44;
-  const rockBatch = new THREE.InstancedMesh(rockGeo, rockMat, rockCount);
+  const hasRockyCliffs =
+    circuit.biome === 'canyon' ||
+    circuit.biome === 'alpine' ||
+    circuit.biome === 'volcano' ||
+    circuit.biome === 'desert';
+  const cliffCount = hasRockyCliffs ? (isSoftwareGl ? 4 : 8) : 0;
+  const rockBatch = new THREE.InstancedMesh(rockGeo, rockMat, rockCount + cliffCount);
   rockBatch.castShadow = !isSoftwareGl;
   rockBatch.receiveShadow = true;
   for (let i = 0; i < rockCount; i++) {
@@ -1129,6 +1135,31 @@ function addUniversalTracksideDecor(
     rockBatch.setColorAt(i, tint);
     addBlob(point.x, groundY - 0.12, point.z, size * 1.25);
   }
+
+  // Larger vertical outcrops create a broken cliff line on rocky circuits without a new draw call.
+  for (let i = 0; i < cliffCount; i++) {
+    const sourceIndex = Math.floor((((i + 0.5) / Math.max(1, cliffCount) + 0.047) % 1) * n);
+    const source = samples[sourceIndex];
+    const side = i % 2 === 0 ? 1 : -1;
+    const point = safeTracksidePoint(
+      source,
+      sourceIndex,
+      side,
+      circuit.roadHalfWidth + OFFROAD_RAIL_OFFSET + 10.5,
+      circuit.roadHalfWidth + OFFROAD_RAIL_OFFSET + 5.5
+    );
+    const size = 3.2 + (i % 3) * 1.15;
+    const groundY = getTrackSurfaceHeight(source, point.side * point.distance, circuit.roadHalfWidth);
+    dummy.position.set(point.x, groundY + size * 0.9, point.z);
+    dummy.scale.set(size * 1.18, size * 2.15, size * 0.82);
+    dummy.rotation.set(0.035 * (i % 3), i * 1.13, 0.045 * (i % 2));
+    dummy.updateMatrix();
+    rockBatch.setMatrixAt(rockCount + i, dummy.matrix);
+    tint.set('#ffffff').offsetHSL(0, 0, ((i % 4) - 1.5) * 0.045);
+    rockBatch.setColorAt(rockCount + i, tint);
+    addBlob(point.x, groundY - 0.12, point.z, size * 1.7);
+  }
+
   rockBatch.instanceMatrix.needsUpdate = true;
   if (rockBatch.instanceColor) rockBatch.instanceColor.needsUpdate = true;
   rockBatch.computeBoundingSphere();
