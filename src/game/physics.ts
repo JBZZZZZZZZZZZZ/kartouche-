@@ -834,7 +834,7 @@ export function stepKartPhysics(
         kart.speed = Math.max(24, kart.speed - climbFactor * 4.0 * dt);
       }
       // Enforce glide altitude cap relative to road deck
-      const maxAlt = afterNear.sample.y + (kart.glideAltCap || 24);
+      const maxAlt = roadSurfaceY + (kart.glideAltCap || 24);
       if (kart.y > maxAlt) {
         kart.y = maxAlt;
         kart.vy = Math.min(kart.vy, -1.0);
@@ -880,7 +880,7 @@ export function stepKartPhysics(
   }
 
   // Safety auto-recovery if kart drops too far below track or wanders way off bounds
-  if (kart.y < afterNear.sample.y - 5.5 || afterNear.distXZ > trackHalfW + 18) {
+  if (kart.y < groundY - 5.5 || afterNear.distXZ > trackHalfW + 18) {
     recoverKartToTrack(kart, samples, circuit, Math.max(1, kart.lap));
     events.recovered = true;
   }
@@ -895,7 +895,8 @@ export function stepKartPhysics(
     const dx = kart.x - ox;
     const dz = kart.z - oz;
     const d = Math.hypot(dx, dz);
-    if (d < minSep && Math.abs(kart.y - os.y) < 2.2) {
+    const obstacleDeckY = getTrackSurfaceHeight(os, obs.lateralOffset, trackHalfW);
+    if (d < minSep && Math.abs(kart.y - obstacleDeckY) < 2.2) {
       if (kart.shieldTimer > 0 || kart.starTimer > 0) {
         // Shield or Star plows right through!
         continue;
