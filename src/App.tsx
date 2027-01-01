@@ -550,6 +550,20 @@ export default function App() {
     }
   }, [commitHostLiveRoom, syncClient, syncSnap.nativePeerCount, syncSnap.peers, syncSnap.role, syncSnap.sessionActive]);
 
+  useEffect(() => {
+    if (syncSnap.role !== 'host' || !syncSnap.sessionActive) return;
+    const intervalId = window.setInterval(() => {
+      const room = liveRoomRef.current;
+      if (
+        room &&
+        (room.phase === 'mode-select' || room.phase === 'split-choice' || room.phase === 'player-select')
+      ) {
+        broadcastLiveRoom(room, false);
+      }
+    }, 1500);
+    return () => window.clearInterval(intervalId);
+  }, [broadcastLiveRoom, syncSnap.role, syncSnap.sessionActive]);
+
   // Debug/preview support: allow inspecting live lobby views via URL query (?livelobby=host|guest|split|players)
   useEffect(() => {
     const q = new URLSearchParams(window.location.search).get('livelobby');
@@ -748,7 +762,7 @@ export default function App() {
       if (pkt.type === 'live:state' && snap.role === 'guest') {
         const incoming = pkt.room;
         const prev = liveRoomRef.current;
-        if (prev && incoming.roomCode === prev.roomCode && incoming.version < prev.version) {
+        if (prev && incoming.roomCode === prev.roomCode && incoming.version <= prev.version) {
           return;
         }
         liveRoomRef.current = incoming;
@@ -1256,16 +1270,20 @@ export default function App() {
               localIdx,
               livePatch
             );
-            commitHostLiveRoom(nextRoom, false);
+            commitHostLiveRoom(nextRoom, true);
           } else {
-            syncClient.send({
-              type: 'live:player-update',
-              roomCode: syncClient.getRoomCode(),
-              senderId: syncClient.getLocalPeerId(),
-              seq: syncClient.nextSeq(),
-              localIndex: localIdx,
-              ...livePatch,
-            });
+            syncClient.sendReliable(
+              {
+                type: 'live:player-update',
+                roomCode: syncClient.getRoomCode(),
+                senderId: syncClient.getLocalPeerId(),
+                seq: syncClient.nextSeq(),
+                localIndex: localIdx,
+                ...livePatch,
+              },
+              2,
+              140
+            );
           }
         }
       }

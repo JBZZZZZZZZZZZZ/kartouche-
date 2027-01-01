@@ -14,6 +14,7 @@ import {
 import { CUPS, MAX_RACE_COINS } from './catalog';
 import {
   advanceKartItemQueue,
+  areAllHumanPlayersFinished,
   BATTLE_ARENA_RADIUS,
   buildAiControlInput,
   clampKartInsideGuardrail,
@@ -54,6 +55,13 @@ const NO_INPUT: ControlInput = {
   itemJustPressed: false,
   driftJustPressed: false,
 };
+
+test('live race waits until every local and remote human slot has finished', () => {
+  const requiredSlots = [0, 1, 2];
+  assert.equal(areAllHumanPlayersFinished(requiredSlots, new Set([0, 1])), false);
+  assert.equal(areAllHumanPlayersFinished(requiredSlots, new Set([0, 1, 2])), true);
+  assert.equal(areAllHumanPlayersFinished([], new Set()), false);
+});
 
 test('all 10 circuits are wider (>=23m), longer (>1900m), with valid splines and minimaps', () => {
   assert.equal(CIRCUITS.length, 10);

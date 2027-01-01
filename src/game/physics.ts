@@ -41,6 +41,13 @@ export interface StepEvents {
 
 export const DRIFT_TIER_THRESHOLDS = [0, 0.52, 1.28, 2.3] as const;
 
+export function areAllHumanPlayersFinished(
+  requiredSlots: readonly number[],
+  finishedSlots: ReadonlySet<number>
+): boolean {
+  return requiredSlots.length > 0 && requiredSlots.every((slot) => finishedSlots.has(slot));
+}
+
 export function getDriftTier(chargeSec: number): 0 | 1 | 2 | 3 {
   if (chargeSec >= DRIFT_TIER_THRESHOLDS[3]) return 3;
   if (chargeSec >= DRIFT_TIER_THRESHOLDS[2]) return 2;

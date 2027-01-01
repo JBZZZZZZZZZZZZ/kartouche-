@@ -15,6 +15,7 @@ import { buildCompositeKartRig, type KartRig } from './kartBuilder';
 import type { CompactKartStatePacket, ItemEventSyncPacket, LocalSyncClient } from './localSync';
 import {
   advanceKartItemQueue,
+  areAllHumanPlayersFinished,
   BATTLE_ARENA_RADIUS,
   buildAiControlInput,
   clampKartInsideGuardrail,
@@ -2797,8 +2798,12 @@ export class KartEngine {
         return;
       }
     } else {
-      const humanDone = this.localKartIndices.some((ki) => this.karts[ki]?.finishedAt !== null);
-      if (humanDone) {
+      const requiredHumanSlots = [...this.localSlots, ...this.remoteHumanSlots];
+      const finishedHumanSlots = new Set(
+        this.karts.filter((kart) => kart.finishedAt !== null).map((kart) => kart.playerSlot)
+      );
+      const allHumansDone = areAllHumanPlayersFinished(requiredHumanSlots, finishedHumanSlots);
+      if (allHumansDone) {
         this.finishRace();
         return;
       }
