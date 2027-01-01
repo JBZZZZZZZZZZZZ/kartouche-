@@ -172,15 +172,11 @@ test('all circuits receive deterministic raised bridges and jump features; unrel
     assert.ok(getCircuitReliefHeight(circuit, bridgeA) > 2.8, `${circuit.id} first bridge should rise above the baseline`);
     assert.ok(getCircuitReliefHeight(circuit, bridgeB) > 2.3, `${circuit.id} second bridge should rise above the baseline`);
     assert.deepEqual(getCircuitBridgeTs(circuit), getCircuitBridgeTs(circuit), 'bridge placement must be deterministic');
-    const dropZones = getCircuitDropZones(circuit);
-    if (circuit.id === 'alpine') {
-      assert.deepEqual(dropZones, [], 'Col des Cimes must keep a continuous deck through its unreliable mobile jump');
-    } else {
-      const [gap] = dropZones;
-      assert.ok(gap, `${circuit.id} should have one bridge gap`);
-      const gapLength = (gap[1] - gap[0] + 1) % 1;
-      assert.ok(gapLength > 0.005 && gapLength < 0.007, `${circuit.id} gap length should remain bounded`);
-    }
+    assert.deepEqual(
+      getCircuitDropZones(circuit),
+      [],
+      `${circuit.id} must not contain artificial bridge holes`
+    );
     assert.ok(circuit.rampTs.length > 0, `${circuit.id} needs at least one launch ramp`);
     assert.ok(circuit.modules?.secretPaths?.length, `${circuit.id} should expose at least one route choice`);
   }
@@ -417,27 +413,27 @@ test('motorcycles can hold a wheelie and automatically trick-boost from ramps', 
   assert.ok(stuntBike.boostTimer > 0.9);
 });
 
-test('a kart that reaches a bridge gap without enough speed falls off the track', () => {
-  const circuit = getCircuitById('stadium');
-  const samples = buildTrackSamples(circuit, 420);
-  const [gapStart, gapEnd] = getCircuitDropZones(circuit)[0];
-  const gapLength = (gapEnd - gapStart + 1) % 1;
-  const gapMidT = (gapStart + gapLength * 0.5) % 1;
-  const gapSample = sampleTrackAtT(samples, gapMidT);
-  const paint = getCharacterPaint('maya');
-  const kart = createInitialKartState({
-    id: 23, name: 'Kart sans élan', isHuman: true, playerSlot: 0, characterId: 'maya',
-    personality: 'line', kartId: 'falcon', paintHex: paint.hex, accentHex: paint.accentHex,
-    startSample: gapSample, row: 0, colOffset: 0,
-  });
-  kart.x = gapSample.x;
-  kart.y = gapSample.y;
-  kart.z = gapSample.z;
-  kart.heading = computeTrackHeading(gapSample);
-  kart.speed = 8;
-  const events = stepKartPhysics(kart, NO_INPUT, samples, circuit, '150cc', 3, 10, 1 / 60);
-  assert.equal(events.fellOffTrack, true);
-  assert.equal(kart.fallen, true);
+test('all circuits keep the road continuous beyond the former artificial bridge gaps', () => {
+  for (const circuit of CIRCUITS) {
+    const samples = buildTrackSamples(circuit, 420);
+    assert.deepEqual(getCircuitDropZones(circuit), []);
+    const rampT = circuit.rampTs[0];
+    const formerGapSample = interpolateTrackSampleAtT(samples, rampT + 0.0045);
+    const paint = getCharacterPaint('maya');
+    const kart = createInitialKartState({
+      id: 23, name: 'Kart sans élan', isHuman: true, playerSlot: 0, characterId: 'maya',
+      personality: 'line', kartId: 'falcon', paintHex: paint.hex, accentHex: paint.accentHex,
+      startSample: formerGapSample, row: 0, colOffset: 0,
+    });
+    kart.x = formerGapSample.x;
+    kart.y = formerGapSample.y;
+    kart.z = formerGapSample.z;
+    kart.heading = computeTrackHeading(formerGapSample);
+    kart.speed = 8;
+    const events = stepKartPhysics(kart, NO_INPUT, samples, circuit, '150cc', 3, 10, 1 / 60);
+    assert.equal(events.fellOffTrack, false, `${circuit.id} must not drop a kart through a removed artificial hole`);
+    assert.equal(kart.fallen, false, `${circuit.id} deck must remain continuous`);
+  }
 });
 
 test('multi-device allocation splits 4 players across 3 phones cleanly on chosen device', () => {
@@ -519,6 +515,8 @@ test('collisions share separation by mass and soften head-on contacts', () => {
   moto.lateralSpeed = 0;
   moto.spinoutTimer = 0;
 
+  const quadHeadingBeforeHit = quad.heading;
+  const motoHeadingBeforeHit = moto.heading;
   const headOnHits = resolveKartCollisions([quad, moto]);
   assert.equal(headOnHits.length, 1);
   assert.ok(quad.speed < 30 && moto.speed < 30, 'a head-on impact should remove forward speed from both karts');
@@ -526,6 +524,10 @@ test('collisions share separation by mass and soften head-on contacts', () => {
     30 - quad.speed < 30 - moto.speed,
     'the heavier quad should retain more speed than the lighter motorcycle'
   );
+  assert.equal(quad.heading, quadHeadingBeforeHit, 'ordinary impacts must not rotate the heavier kart');
+  assert.equal(moto.heading, motoHeadingBeforeHit, 'ordinary impacts must not rotate the motorcycle');
+  assert.equal(quad.spinoutTimer, 0, 'ordinary impacts must not trigger a spinout');
+  assert.equal(moto.spinoutTimer, 0, 'ordinary impacts must not trigger a spinout');
 });
 
 test('AI uses circuit width, brakes for tight corners, and commits to an unlocked shortcut', () => {
@@ -701,31 +703,26 @@ test('recover-to-track lifts a fallen kart back onto the road centerline cleanly
   assert.ok(Math.abs(k.heading - computeTrackHeading(nearest.sample)) < 0.05);
 });
 
-test('recovery after a bridge fall chooses a usable point outside the bridge gap', () => {
+test('recovery still restores a fallen kart cleanly on the continuous track', () => {
   const circuit = getCircuitById('stadium');
   const samples = buildTrackSamples(circuit, 420);
-  const dropZones = getCircuitDropZones(circuit);
-  assert.ok(dropZones.length > 0, 'test circuit should contain a bridge gap');
-  const [gapStart, gapEnd] = dropZones[0];
-  const gapLength = (gapEnd - gapStart + 1) % 1;
-  const gapMidpoint = (gapStart + gapLength * 0.5) % 1;
-  const gapSample = interpolateTrackSampleAtT(samples, gapMidpoint);
+  const trackT = 0.48;
+  const recoverySample = interpolateTrackSampleAtT(samples, trackT);
   const paint = getCharacterPaint('maya');
   const kart = createInitialKartState({
-    id: 34, name: 'Kart tombé du pont', isHuman: true, playerSlot: 0, characterId: 'maya',
+    id: 34, name: 'Kart tombé', isHuman: true, playerSlot: 0, characterId: 'maya',
     personality: 'line', kartId: 'falcon', paintHex: paint.hex, accentHex: paint.accentHex,
-    startSample: gapSample, row: 0, colOffset: 0,
+    startSample: recoverySample, row: 0, colOffset: 0,
   });
-  kart.x = gapSample.x;
+  kart.x = recoverySample.x + 28;
   kart.y = -10;
-  kart.z = gapSample.z;
-  kart.trackT = gapMidpoint;
+  kart.z = recoverySample.z;
+  kart.trackT = trackT;
   kart.fallen = true;
 
   recoverKartToTrack(kart, samples, circuit, 1);
 
   assert.equal(kart.fallen, false);
-  assert.equal(isTInZone(kart.trackT, dropZones), false, 'recovery must not place the kart back over the open bridge deck');
   assert.ok(kart.y > getTrackSurfaceHeight(interpolateTrackSampleAtT(samples, kart.trackT), 0, circuit.roadHalfWidth));
   assert.ok(Math.abs(kart.progress - ((kart.lap - 1) + kart.trackT)) < 0.000001);
   assert.equal(kart.onRoad, true);
