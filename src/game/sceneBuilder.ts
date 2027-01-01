@@ -397,7 +397,7 @@ function buildRoadRibbonWithKerbs(
     // 5 vertices on left + 5 on right = 10 vertices per ring
     for (let k = 0; k < shoulderStops.length; k++) {
       const off = shoulderStops[k];
-      const dune = k === 0 ? -0.06 : sampleOffroadHeightOffset(halfWidth + off, halfWidth, s, -1, biome);
+      const dune = k === 0 ? 0 : sampleOffroadHeightOffset(halfWidth + off, halfWidth, s, -1, biome);
       skirtPos.push(lx - s.rx * off, ly + dune, lz - s.rz * off);
       skirtUv.push(k / 3 * 0.45, vCoord);
     }
@@ -406,7 +406,7 @@ function buildRoadRibbonWithKerbs(
 
     for (let k = 0; k < shoulderStops.length; k++) {
       const off = shoulderStops[k];
-      const dune = k === 0 ? -0.06 : sampleOffroadHeightOffset(halfWidth + off, halfWidth, s, 1, biome);
+      const dune = k === 0 ? 0 : sampleOffroadHeightOffset(halfWidth + off, halfWidth, s, 1, biome);
       skirtPos.push(rx + s.rx * off, ry + dune, rz + s.rz * off);
       skirtUv.push(k / 3 * 0.45, vCoord);
     }
@@ -952,18 +952,18 @@ function populateBiomeScenery(
 
   // Biome props used to trust a "clear" flag but still spawned when it was false.
   // Search outward on both sides until their full footprint clears every part of the track.
-  const safeOffset = (i: number, minPad: number, extra: number) => {
+  const safeOffset = (i: number, minPad: number, extra: number, footprintRadius = 0) => {
     const sourceIndex = ((i % n) + n) % n;
     const s = samples[sourceIndex];
     const preferredSide = i % 2 === 0 ? 1 : -1;
     const scatter = (((i * 37) % 100) / 100) * extra;
     const effectivePad = Math.max(minPad, OFFROAD_RAIL_OFFSET + 10.0);
     const baseDist = circuit.roadHalfWidth + effectivePad + scatter;
-    const clearance = circuit.roadHalfWidth + OFFROAD_RAIL_OFFSET + 7.0;
+    const clearance = circuit.roadHalfWidth + OFFROAD_RAIL_OFFSET + 7.0 + footprintRadius;
 
     for (let sideTry = 0; sideTry < 2; sideTry++) {
       const side = sideTry === 0 ? preferredSide : -preferredSide;
-      for (let step = 0; step < 24; step++) {
+      for (let step = 0; step < 48; step++) {
         const dist = baseDist + step * 5.0;
         const x = s.x + s.rx * side * dist;
         const z = s.z + s.rz * side * dist;
@@ -980,17 +980,20 @@ function populateBiomeScenery(
       }
     }
 
-    // Last-resort distant placement: keep scenery out of the racing corridor even on overlapping hairpins.
-    const side = preferredSide;
-    const dist = baseDist + 125;
-    const x = s.x + s.rx * side * dist;
-    const z = s.z + s.rz * side * dist;
+    // Last-resort distant placement for overlapping hairpins and oversized landmarks.
+    const fallbackDist = baseDist + 245;
+    for (let sideTry = 0; sideTry < 2; sideTry++) {
+      const side = sideTry === 0 ? preferredSide : -preferredSide;
+      const x = s.x + s.rx * side * fallbackDist;
+      const z = s.z + s.rz * side * fallbackDist;
+      if (isClearOfTrack(x, z, clearance)) {
+        return { x, z, y: Math.min(0, s.y - 0.5), side, s, clear: true };
+      }
+    }
+    const x = s.x + s.rx * preferredSide * fallbackDist;
+    const z = s.z + s.rz * preferredSide * fallbackDist;
     return {
-      x,
-      z,
-      y: Math.min(0, s.y - 0.5),
-      side,
-      s,
+      x, z, y: Math.min(0, s.y - 0.5), side: preferredSide, s,
       clear: isClearOfTrack(x, z, clearance),
     };
   };
@@ -1572,14 +1575,15 @@ function populateBiomeScenery(
       clearcoat: 1.0,
       envMapIntensity: 1.35,
     });
-    const pyrPositions = [
-      { x: 0, z: -20, sc: 1.55 },
-      { x: -115, z: -90, sc: 1.15 },
-      { x: 118, z: -120, sc: 1.25 },
-      { x: -290, z: 40, sc: 1.65 },
-      { x: 300, z: 120, sc: 1.45 },
-      { x: 40, z: 295, sc: 1.35 },
-    ];
+    // Place monumental pyramids outside the full road corridor instead of fixed coordinates
+    // that can land directly on this circuit's racing line.
+    const pyramidScales = [1.55, 1.15, 1.25, 1.65, 1.45, 1.35];
+    const pyrPositions = pyramidScales
+      .map((sc, i) => {
+        const p = safeOffset(i * 37 + 11, OFFROAD_RAIL_OFFSET + 12, 28, 31 * sc + 4);
+        return { x: p.x, z: p.z, sc, clear: p.clear };
+      })
+      .filter((p) => p.clear);
     const pyrs = new THREE.InstancedMesh(pyrGeo, pyrMat, pyrPositions.length);
     const caps = new THREE.InstancedMesh(capGeo, capMat, pyrPositions.length);
     pyrPositions.forEach((m, i) => {
