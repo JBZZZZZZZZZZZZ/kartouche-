@@ -77,6 +77,126 @@ export interface SceneAssets {
   floatingProps?: SceneFloatingProp[];
 }
 
+
+/**
+ * One-piece foliage volume with a scalloped low-poly outline.
+ * Unlike a stack of spheres, the crown has a continuous silhouette and stays one instanced draw call.
+ */
+function createFoliageCanopyGeometry(radius = 1, verticalScale = 0.84): THREE.BufferGeometry {
+  const geometry = new THREE.IcosahedronGeometry(1, 2);
+  const position = geometry.getAttribute('position') as THREE.BufferAttribute;
+  const vertex = new THREE.Vector3();
+
+  for (let i = 0; i < position.count; i++) {
+    vertex.fromBufferAttribute(position, i).normalize();
+    const azimuth = Math.atan2(vertex.z, vertex.x);
+    const latitude = vertex.y;
+    const edge = Math.pow(Math.max(0, 1 - latitude * latitude), 0.58);
+    const lobes =
+      1 +
+      0.14 * Math.cos(azimuth * 7 + latitude * 3.1) * edge +
+      0.055 * Math.cos(azimuth * 13 - latitude * 4.2) * edge +
+      0.025 * Math.sin(azimuth * 19 + latitude * 8) * edge;
+    position.setXYZ(
+      i,
+      vertex.x * radius * lobes,
+      radius * (latitude * verticalScale + 0.035 * Math.sin(azimuth * 5 + 0.8) * edge),
+      vertex.z * radius * lobes
+    );
+  }
+
+  position.needsUpdate = true;
+  geometry.computeVertexNormals();
+  geometry.computeBoundingSphere();
+  return geometry;
+}
+
+/** Fan of tapered, curved ribbons for palm crowns; a single mesh instead of spherical foliage. */
+function createPalmFrondGeometry(length = 3.0): THREE.BufferGeometry {
+  const positions: number[] = [];
+  const indices: number[] = [];
+  const blades = 11;
+  const segments = 6;
+
+  for (let blade = 0; blade < blades; blade++) {
+    const angle = (blade / blades) * Math.PI * 2 + (blade % 3) * 0.13;
+    const dirX = Math.cos(angle);
+    const dirZ = Math.sin(angle);
+    const sideX = -dirZ;
+    const sideZ = dirX;
+    const base = positions.length / 3;
+
+    for (let step = 0; step <= segments; step++) {
+      const t = step / segments;
+      const centerX = dirX * length * t;
+      const centerZ = dirZ * length * t;
+      const centerY = 0.28 + 0.48 * Math.sin(t * Math.PI) - 0.72 * t * t;
+      const width = 0.34 * Math.pow(Math.max(0, Math.sin(t * Math.PI)), 0.82) * (1 - 0.18 * t);
+      positions.push(
+        centerX - sideX * width, centerY, centerZ - sideZ * width,
+        centerX + sideX * width, centerY, centerZ + sideZ * width
+      );
+
+      if (step > 0) {
+        const previous = base + (step - 1) * 2;
+        const current = base + step * 2;
+        indices.push(previous, previous + 1, current, previous + 1, current + 1, current);
+      }
+    }
+  }
+
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geometry.setIndex(indices);
+  geometry.computeVertexNormals();
+  geometry.computeBoundingSphere();
+  return geometry;
+}
+
+/** Small multi-blade tufts used as instanced trackside ground cover. */
+function createGrassTuftGeometry(): THREE.BufferGeometry {
+  const positions: number[] = [];
+  const indices: number[] = [];
+  const blades = 7;
+  const segments = 4;
+
+  for (let blade = 0; blade < blades; blade++) {
+    const angle = (blade / blades) * Math.PI * 2;
+    const dirX = Math.cos(angle);
+    const dirZ = Math.sin(angle);
+    const sideX = -dirZ;
+    const sideZ = dirX;
+    const height = 0.82 + (blade % 3) * 0.16;
+    const bend = 0.3 + (blade % 2) * 0.12;
+    const base = positions.length / 3;
+
+    for (let step = 0; step <= segments; step++) {
+      const t = step / segments;
+      const centerX = dirX * bend * t * t;
+      const centerZ = dirZ * bend * t * t;
+      const centerY = height * t;
+      const width = 0.115 * Math.pow(Math.max(0, Math.sin(t * Math.PI)), 0.72) + 0.012 * (1 - t);
+      positions.push(
+        centerX - sideX * width, centerY, centerZ - sideZ * width,
+        centerX + sideX * width, centerY, centerZ + sideZ * width
+      );
+
+      if (step > 0) {
+        const previous = base + (step - 1) * 2;
+        const current = base + step * 2;
+        indices.push(previous, previous + 1, current, previous + 1, current + 1, current);
+      }
+    }
+  }
+
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geometry.setIndex(indices);
+  geometry.computeVertexNormals();
+  geometry.computeBoundingSphere();
+  return geometry;
+}
+
 export function addCumulusClouds(
   scene: THREE.Scene,
   tintHex = '#ffffff',
@@ -958,6 +1078,110 @@ function addUniversalTracksideDecor(
   fBanners.computeBoundingSphere();
   decorGroup.add(fPoles, fBanners);
 
+
+  // 5) Layered trackside geology and ground cover. Both batches are instanced to keep render cost predictable.
+  const rockPalette =
+    circuit.biome === 'canyon'
+      ? ['#a94f2b', '#d17b4b', '#e8a56c', '#783b2d']
+      : circuit.biome === 'alpine'
+      ? ['#64748b', '#cbd5e1', '#e2e8f0', '#475569']
+      : circuit.biome === 'volcano'
+      ? ['#211c24', '#4b3030', '#75402c', '#a04e2d']
+      : circuit.biome === 'desert'
+      ? ['#a66b35', '#d4a15b', '#edc77a', '#80552f']
+      : circuit.biome === 'coast' || circuit.biome === 'beach'
+      ? ['#647b7a', '#8ba6a2', '#b7c8b7', '#526d73']
+      : circuit.biome === 'city' || circuit.biome === 'stadium'
+      ? ['#475569', '#94a3b8', '#64748b', '#334155']
+      : ['#765445', '#9b765b', '#b5a080', '#596b46'];
+  const tracksideRockTex = createRockStrataTexture(renderer, rockPalette);
+  const rockGeo = new THREE.DodecahedronGeometry(1, 1);
+  const rockMat = new THREE.MeshStandardMaterial({
+    color: '#ffffff',
+    map: tracksideRockTex,
+    bumpMap: tracksideRockTex,
+    bumpScale: 0.16,
+    roughness: 0.92,
+  });
+  const rockCount = isSoftwareGl ? 24 : 44;
+  const rockBatch = new THREE.InstancedMesh(rockGeo, rockMat, rockCount);
+  rockBatch.castShadow = !isSoftwareGl;
+  rockBatch.receiveShadow = true;
+  for (let i = 0; i < rockCount; i++) {
+    const sourceIndex = Math.floor(((i + 0.31) / rockCount) * n) % n;
+    const source = samples[sourceIndex];
+    const side = i % 2 === 0 ? -1 : 1;
+    const point = safeTracksidePoint(
+      source,
+      sourceIndex,
+      side,
+      circuit.roadHalfWidth + OFFROAD_RAIL_OFFSET + 4.0,
+      circuit.roadHalfWidth + OFFROAD_RAIL_OFFSET + 2.3
+    );
+    const size = 1.05 + (i % 5) * 0.46;
+    const groundY = getTrackSurfaceHeight(source, point.side * point.distance, circuit.roadHalfWidth);
+    dummy.position.set(point.x, groundY + size * 0.38, point.z);
+    dummy.scale.set(size * (1.05 + (i % 3) * 0.12), size * (0.62 + (i % 2) * 0.12), size);
+    dummy.rotation.set(i * 0.17, i * 1.37, i * 0.11);
+    dummy.updateMatrix();
+    rockBatch.setMatrixAt(i, dummy.matrix);
+    tint.set('#ffffff').offsetHSL(0, 0, ((i % 5) - 2) * 0.035);
+    rockBatch.setColorAt(i, tint);
+    addBlob(point.x, groundY - 0.12, point.z, size * 1.25);
+  }
+  rockBatch.instanceMatrix.needsUpdate = true;
+  if (rockBatch.instanceColor) rockBatch.instanceColor.needsUpdate = true;
+  rockBatch.computeBoundingSphere();
+  decorGroup.add(rockBatch);
+
+  const groundCoverColors =
+    circuit.biome === 'autumn'
+      ? ['#9b4b24', '#c66a2c', '#d69a42']
+      : circuit.biome === 'alpine'
+      ? ['#708a72', '#91a9a0', '#b4c3a9']
+      : circuit.biome === 'desert' || circuit.biome === 'canyon'
+      ? ['#687a36', '#91a14d', '#b7a45b']
+      : circuit.biome === 'volcano'
+      ? ['#475b38', '#64764a', '#8b7640']
+      : circuit.biome === 'city' || circuit.biome === 'stadium'
+      ? ['#247b42', '#3b9852', '#75a85a']
+      : circuit.biome === 'sakura'
+      ? ['#4e8d55', '#7cae68', '#a3b978']
+      : ['#2f8d57', '#55a96d', '#a3bd68'];
+  const grassGeo = createGrassTuftGeometry();
+  const grassMat = new THREE.MeshStandardMaterial({
+    color: '#ffffff',
+    roughness: 0.9,
+    side: THREE.DoubleSide,
+  });
+  const grassCount = isSoftwareGl ? 64 : 112;
+  const grassBatch = new THREE.InstancedMesh(grassGeo, grassMat, grassCount);
+  for (let i = 0; i < grassCount; i++) {
+    const sourceIndex = Math.floor(((i + 0.63) / grassCount) * n) % n;
+    const source = samples[sourceIndex];
+    const side = i % 2 === 0 ? 1 : -1;
+    const point = safeTracksidePoint(
+      source,
+      sourceIndex,
+      side,
+      circuit.roadHalfWidth + OFFROAD_RAIL_OFFSET + 1.35,
+      circuit.roadHalfWidth + OFFROAD_RAIL_OFFSET + 0.95
+    );
+    const groundY = getTrackSurfaceHeight(source, point.side * point.distance, circuit.roadHalfWidth);
+    const scale = 0.68 + (i % 5) * 0.16;
+    dummy.position.set(point.x, groundY + 0.02, point.z);
+    dummy.scale.set(scale, scale * (0.88 + (i % 3) * 0.1), scale);
+    dummy.rotation.set(0, i * 2.399, 0);
+    dummy.updateMatrix();
+    grassBatch.setMatrixAt(i, dummy.matrix);
+    tint.set(groundCoverColors[i % groundCoverColors.length]).offsetHSL(0, 0, ((i % 4) - 1.5) * 0.025);
+    grassBatch.setColorAt(i, tint);
+  }
+  grassBatch.instanceMatrix.needsUpdate = true;
+  if (grassBatch.instanceColor) grassBatch.instanceColor.needsUpdate = true;
+  grassBatch.computeBoundingSphere();
+  decorGroup.add(grassBatch);
+
   scene.add(decorGroup);
   return {
     lampGlowMat: glowMat,
@@ -1229,7 +1453,7 @@ function populateBiomeScenery(
 
     // Desert sage scrub tufts closer to shoulder edge
     const shrubTex = createFoliageTexture(renderer, '#658c38', '#9ec45a', '#3e5c1f');
-    const shrubGeo = new THREE.SphereGeometry(1.4, 10, 8);
+    const shrubGeo = createFoliageCanopyGeometry(1.4, 0.58);
     const shrubMat = new THREE.MeshStandardMaterial({ map: shrubTex, roughness: 0.78 });
     const shrubs = new THREE.InstancedMesh(shrubGeo, shrubMat, 110);
     for (let i = 0; i < 110; i++) {
@@ -1334,11 +1558,10 @@ function populateBiomeScenery(
     const palmTex = createFoliageTexture(renderer, '#16a34a', '#4ade80', '#0d6b34');
     const trunkGeo = new THREE.CylinderGeometry(0.36, 0.58, 9.2, 10);
     const trunkMat = new THREE.MeshStandardMaterial({ color: '#b57b4a', map: barkTex, roughness: 0.82 });
-    const crownGeo = new THREE.SphereGeometry(2.65, 12, 10);
+    const crownGeo = createPalmFrondGeometry(3.15);
     const crownMat = new THREE.MeshPhysicalMaterial({ map: palmTex, roughness: 0.42, clearcoat: 0.25, envMapIntensity: 0.5 });
     const trunks = new THREE.InstancedMesh(trunkGeo, trunkMat, 140);
-    const crowns = new THREE.InstancedMesh(crownGeo, crownMat, 140 * 3);
-    let cIdx = 0;
+    const crowns = new THREE.InstancedMesh(crownGeo, crownMat, 140);
     for (let i = 0; i < 140; i++) {
       const p = safeOffset(i * 3 + 1, 7.0, 26);
       const sc = 0.8 + (i % 5) * 0.16;
@@ -1348,17 +1571,13 @@ function populateBiomeScenery(
       dummy.updateMatrix();
       trunks.setMatrixAt(i, dummy.matrix);
 
-      for (let f = 0; f < 3; f++) {
-        const fa = i * 0.8 + f * ((Math.PI * 2) / 3);
-        dummy.position.set(p.x + Math.cos(fa) * 1.2 * sc, (8.6 + (f === 0 ? 0.5 : 0)) * sc, p.z + Math.sin(fa) * 1.2 * sc);
-        dummy.scale.set(sc * 1.38, sc * 0.42, sc * 0.72);
-        dummy.rotation.set(0.18, -fa, 0);
-        dummy.updateMatrix();
-        crowns.setMatrixAt(cIdx, dummy.matrix);
-        tint.set('#16c47f').offsetHSL((i % 3) * 0.02, 0, ((f - 1) * 0.05));
-        crowns.setColorAt(cIdx, tint);
-        cIdx++;
-      }
+      dummy.position.set(p.x, 8.7 * sc, p.z);
+      dummy.scale.set(sc * 1.12, sc, sc * 1.12);
+      dummy.rotation.set(0.08 * p.side, i * 0.92, 0);
+      dummy.updateMatrix();
+      crowns.setMatrixAt(i, dummy.matrix);
+      tint.set('#16c47f').offsetHSL((i % 4) * 0.018, 0, ((i % 3) - 1) * 0.045);
+      crowns.setColorAt(i, tint);
       addBlob(p.x, -0.22, p.z, 3.8 * sc);
     }
     trunks.instanceMatrix.needsUpdate = true;
@@ -1537,7 +1756,7 @@ function populateBiomeScenery(
     const mapleTex = createFoliageTexture(renderer, '#e85d04', '#ffd166', '#9b2226');
     const trunkGeo = new THREE.CylinderGeometry(0.45, 0.74, 6.2, 8);
     const trunkMat = new THREE.MeshStandardMaterial({ color: '#6b3e26', map: barkTex, roughness: 0.84 });
-    const crownGeo = new THREE.SphereGeometry(3.4, 12, 10);
+    const crownGeo = createFoliageCanopyGeometry(3.4, 0.9);
     const crownMat = new THREE.MeshPhysicalMaterial({
       color: '#ffffff',
       map: mapleTex,
@@ -1549,9 +1768,8 @@ function populateBiomeScenery(
     });
     const tCount = 165;
     const trunks = new THREE.InstancedMesh(trunkGeo, trunkMat, tCount);
-    const crowns = new THREE.InstancedMesh(crownGeo, crownMat, tCount * 3);
+    const crowns = new THREE.InstancedMesh(crownGeo, crownMat, tCount);
     const autumnPalette = ['#e63946', '#f77f00', '#fcbf49', '#e85d04', '#dc2f02'];
-    let cIdx = 0;
     for (let i = 0; i < tCount; i++) {
       const p = safeOffset(i * 2 + 1, 7.2, 42);
       const sc = 0.78 + (i % 5) * 0.18;
@@ -1563,28 +1781,11 @@ function populateBiomeScenery(
 
       dummy.position.set(p.x, 6.8 * sc, p.z);
       dummy.scale.set(sc * 1.15, sc * 0.95, sc * 1.15);
-      dummy.rotation.set(0, i * 1.2, 0);
+      dummy.rotation.set(0.025, i * 1.2, -0.025);
       dummy.updateMatrix();
-      crowns.setMatrixAt(cIdx, dummy.matrix);
+      crowns.setMatrixAt(i, dummy.matrix);
       tint.set(autumnPalette[i % autumnPalette.length]);
-      crowns.setColorAt(cIdx++, tint);
-
-      dummy.position.set(p.x + Math.cos(i) * 1.4 * sc, 5.8 * sc, p.z + Math.sin(i) * 1.4 * sc);
-      dummy.scale.setScalar(sc * 0.72);
-      dummy.updateMatrix();
-      crowns.setMatrixAt(cIdx, dummy.matrix);
-      tint.set(autumnPalette[(i + 2) % autumnPalette.length]);
-      crowns.setColorAt(cIdx++, tint);
-
-      // A third offset canopy lobe breaks the repeated spherical-tree silhouette.
-      const crownAngle = i * 0.73 + 1.9;
-      dummy.position.set(p.x + Math.cos(crownAngle) * 1.35 * sc, 7.05 * sc, p.z + Math.sin(crownAngle) * 1.35 * sc);
-      dummy.scale.set(sc * 0.68, sc * 0.74, sc * 0.68);
-      dummy.rotation.set(0.08, crownAngle * 1.2, -0.06);
-      dummy.updateMatrix();
-      crowns.setMatrixAt(cIdx, dummy.matrix);
-      tint.set(autumnPalette[(i + 4) % autumnPalette.length]);
-      crowns.setColorAt(cIdx++, tint);
+      crowns.setColorAt(i, tint);
       addBlob(p.x, -0.22, p.z, 3.8 * sc);
     }
     trunks.instanceMatrix.needsUpdate = true;
@@ -1707,7 +1908,7 @@ function populateBiomeScenery(
     const palmTex = createFoliageTexture(renderer, '#16a34a', '#4ade80', '#0d6b34');
     const trunkGeo = new THREE.CylinderGeometry(0.35, 0.52, 8.8, 8);
     const trunkMat = new THREE.MeshStandardMaterial({ color: '#9c6644', map: barkTex, roughness: 0.82 });
-    const crownGeo = new THREE.SphereGeometry(2.5, 10, 8);
+    const crownGeo = createPalmFrondGeometry(2.85);
     const crownMat = new THREE.MeshPhysicalMaterial({ map: palmTex, roughness: 0.42, clearcoat: 0.25 });
     const trunks = new THREE.InstancedMesh(trunkGeo, trunkMat, 48);
     const crowns = new THREE.InstancedMesh(crownGeo, crownMat, 48);
@@ -1722,7 +1923,7 @@ function populateBiomeScenery(
       dummy.updateMatrix();
       trunks.setMatrixAt(i, dummy.matrix);
       dummy.position.set(px, 8.2 * sc, pz);
-      dummy.scale.set(sc * 1.25, sc * 0.62, sc * 1.25);
+      dummy.scale.set(sc * 1.12, sc, sc * 1.12);
       dummy.updateMatrix();
       crowns.setMatrixAt(i, dummy.matrix);
       addBlob(px, -0.18, pz, 3.4 * sc);
@@ -1800,7 +2001,7 @@ function populateBiomeScenery(
     const palmTex = createFoliageTexture(renderer, '#16a34a', '#4ade80', '#0d6b34');
     const trunkGeo = new THREE.CylinderGeometry(0.36, 0.55, 9.0, 10);
     const trunkMat = new THREE.MeshStandardMaterial({ color: '#a47148', map: barkTex, roughness: 0.8 });
-    const crownGeo = new THREE.SphereGeometry(2.6, 12, 10);
+    const crownGeo = createPalmFrondGeometry(3.0);
     const crownMat = new THREE.MeshPhysicalMaterial({ map: palmTex, roughness: 0.4, clearcoat: 0.25 });
     const trunks = new THREE.InstancedMesh(trunkGeo, trunkMat, 110);
     const crowns = new THREE.InstancedMesh(crownGeo, crownMat, 110);
@@ -1813,7 +2014,7 @@ function populateBiomeScenery(
       dummy.updateMatrix();
       trunks.setMatrixAt(i, dummy.matrix);
       dummy.position.set(p.x, 8.5 * sc, p.z);
-      dummy.scale.set(sc * 1.3, sc * 0.6, sc * 1.3);
+      dummy.scale.set(sc * 1.12, sc, sc * 1.12);
       dummy.updateMatrix();
       crowns.setMatrixAt(i, dummy.matrix);
       addBlob(p.x, -0.22, p.z, 3.6 * sc);
@@ -1845,7 +2046,7 @@ function populateBiomeScenery(
     const sakuraTex = createFoliageTexture(renderer, '#f9a8d4', '#fff1f2', '#db2777');
     const trunkGeo = new THREE.CylinderGeometry(0.42, 0.68, 6.0, 8);
     const trunkMat = new THREE.MeshStandardMaterial({ color: '#5c3d2e', map: barkTex, roughness: 0.86 });
-    const crownGeo = new THREE.SphereGeometry(3.5, 12, 10);
+    const crownGeo = createFoliageCanopyGeometry(3.5, 0.88);
     const crownMat = new THREE.MeshPhysicalMaterial({
       color: '#ffffff',
       map: sakuraTex,
@@ -1855,9 +2056,8 @@ function populateBiomeScenery(
     });
     const sCount = 165;
     const trunks = new THREE.InstancedMesh(trunkGeo, trunkMat, sCount);
-    const crowns = new THREE.InstancedMesh(crownGeo, crownMat, sCount * 3);
+    const crowns = new THREE.InstancedMesh(crownGeo, crownMat, sCount);
     const sakuraPalette = ['#f9a8d4', '#fbcfe8', '#f472b6', '#ffe4e6'];
-    let cIdx = 0;
     for (let i = 0; i < sCount; i++) {
       const p = safeOffset(i * 2 + 1, 7.2, 40);
       const sc = 0.8 + (i % 5) * 0.18;
@@ -1867,30 +2067,13 @@ function populateBiomeScenery(
       dummy.updateMatrix();
       trunks.setMatrixAt(i, dummy.matrix);
 
-      dummy.position.set(p.x, 6.6 * sc, p.z);
-      dummy.scale.set(sc * 1.22, sc * 0.88, sc * 1.22);
-      dummy.rotation.set(0, i * 1.1, 0);
+      dummy.position.set(p.x, 6.55 * sc, p.z);
+      dummy.scale.set(sc * 1.22, sc * 0.9, sc * 1.22);
+      dummy.rotation.set(0.02, i * 1.1, -0.02);
       dummy.updateMatrix();
-      crowns.setMatrixAt(cIdx, dummy.matrix);
+      crowns.setMatrixAt(i, dummy.matrix);
       tint.set(sakuraPalette[i % sakuraPalette.length]);
-      crowns.setColorAt(cIdx++, tint);
-
-      dummy.position.set(p.x + Math.cos(i) * 1.5 * sc, 5.7 * sc, p.z + Math.sin(i) * 1.5 * sc);
-      dummy.scale.setScalar(sc * 0.76);
-      dummy.updateMatrix();
-      crowns.setMatrixAt(cIdx, dummy.matrix);
-      tint.set(sakuraPalette[(i + 1) % sakuraPalette.length]);
-      crowns.setColorAt(cIdx++, tint);
-
-      // Third blossom cluster fills gaps between the two larger canopy masses.
-      const crownAngle = i * 0.61 + 2.2;
-      dummy.position.set(p.x + Math.cos(crownAngle) * 1.3 * sc, 6.9 * sc, p.z + Math.sin(crownAngle) * 1.3 * sc);
-      dummy.scale.set(sc * 0.7, sc * 0.72, sc * 0.7);
-      dummy.rotation.set(0.04, crownAngle, 0.03);
-      dummy.updateMatrix();
-      crowns.setMatrixAt(cIdx, dummy.matrix);
-      tint.set(sakuraPalette[(i + 2) % sakuraPalette.length]);
-      crowns.setColorAt(cIdx++, tint);
+      crowns.setColorAt(i, tint);
       addBlob(p.x, -0.22, p.z, 3.8 * sc);
     }
     trunks.instanceMatrix.needsUpdate = true;
@@ -1976,7 +2159,7 @@ function populateBiomeScenery(
     scene.add(stands, poles, lightHeads);
 
     const bushTex = createFoliageTexture(renderer, '#16a34a', '#4ade80', '#0d6b34');
-    const bushGeo = new THREE.SphereGeometry(3.2, 12, 10);
+    const bushGeo = createFoliageCanopyGeometry(3.2, 0.68);
     const bushMat = new THREE.MeshPhysicalMaterial({ map: bushTex, roughness: 0.45, clearcoat: 0.25 });
     const bushes = new THREE.InstancedMesh(bushGeo, bushMat, 108);
     for (let i = 0; i < 108; i++) {
@@ -2035,8 +2218,30 @@ export function buildCircuitScene(
   shadowMapResolution = 1024
 ): SceneAssets {
   scene.background = new THREE.Color(circuit.skyHorizon);
-  // Minimal clear horizon fog — crisp azure clarity (NO dreary/foggy murk!)
-  scene.fog = new THREE.FogExp2(circuit.fogColor, circuit.fogDensity);
+  const fogScale =
+    circuit.biome === 'city' || circuit.biome === 'alpine'
+      ? 1.18
+      : circuit.biome === 'coast' || circuit.biome === 'beach'
+      ? 0.92
+      : circuit.biome === 'volcano'
+      ? 1.12
+      : circuit.biome === 'autumn' || circuit.biome === 'sakura'
+      ? 1.06
+      : 1.0;
+  scene.fog = new THREE.FogExp2(circuit.fogColor, circuit.fogDensity * fogScale);
+  const environmentIntensity =
+    circuit.biome === 'beach' || circuit.biome === 'coast'
+      ? 1.42
+      : circuit.biome === 'city'
+      ? 1.32
+      : circuit.biome === 'alpine' || circuit.biome === 'sakura'
+      ? 1.24
+      : circuit.biome === 'volcano'
+      ? 1.18
+      : circuit.biome === 'autumn'
+      ? 1.14
+      : 1.08;
+  (scene as THREE.Scene & { environmentIntensity?: number }).environmentIntensity = environmentIntensity;
 
   const skyMat = createSkyGradientMaterial(circuit.skyTop, circuit.skyHorizon, circuit.sunColor);
   skyMat.uniforms.sunDir.value.set(...circuit.sunPos).normalize();
@@ -2084,6 +2289,44 @@ export function buildCircuitScene(
   const rim = new THREE.DirectionalLight(circuit.rimColor, 0.72);
   rim.position.set(-circuit.sunPos[0] * 0.72, 62, -circuit.sunPos[2] * 0.72);
   scene.add(rim);
+
+  const accentLightColors =
+    circuit.biome === 'city'
+      ? ['#00e5ff', '#ff3b8d']
+      : circuit.biome === 'volcano'
+      ? ['#ff6a1a', '#ef4444']
+      : circuit.biome === 'alpine'
+      ? ['#93c5fd', '#e0f2fe']
+      : circuit.biome === 'sakura'
+      ? ['#fb7185', '#fbcfe8']
+      : circuit.biome === 'beach' || circuit.biome === 'coast'
+      ? ['#22d3ee', '#67e8f9']
+      : circuit.biome === 'autumn'
+      ? ['#fb923c', '#facc15']
+      : circuit.biome === 'desert' || circuit.biome === 'canyon'
+      ? ['#f59e0b', '#fdba74']
+      : ['#38bdf8', '#ffffff'];
+  const accentLightIntensity =
+    circuit.biome === 'city' || circuit.biome === 'volcano' ? 112 : 76;
+  const accentLightCount = isSoftwareGl ? 1 : 2;
+  for (let i = 0; i < accentLightCount; i++) {
+    const lightSample = sampleTrackAtT(samples, i === 0 ? 0.22 : 0.72);
+    const side = i === 0 ? 1 : -1;
+    const lateral = side * (circuit.roadHalfWidth + 8.5);
+    const localLight = new THREE.PointLight(
+      accentLightColors[i % accentLightColors.length],
+      accentLightIntensity,
+      circuit.biome === 'city' || circuit.biome === 'volcano' ? 96 : 82,
+      2
+    );
+    localLight.position.set(
+      lightSample.x + lightSample.rx * lateral,
+      lightSample.y + 5.2,
+      lightSample.z + lightSample.rz * lateral
+    );
+    localLight.castShadow = false;
+    scene.add(localLight);
+  }
 
   // Procedural PBR ground (dunes, wind striations & pebbles on desert/canyon/beach)
   const groundY = getCircuitGroundY(circuit);
@@ -2811,6 +3054,14 @@ export function buildCircuitScene(
       ? ['#f97316', '#facc15', '#dc2626']
       : circuit.biome === 'city'
       ? ['#00f5ff', '#f472b6', '#fde047']
+      : circuit.biome === 'coast'
+      ? ['#67e8f9', '#cffafe', '#ffffff']
+      : circuit.biome === 'beach'
+      ? ['#22d3ee', '#e0f2fe', '#fef3c7']
+      : circuit.biome === 'desert'
+      ? ['#fbbf24', '#e9c46a', '#fef3c7']
+      : circuit.biome === 'canyon'
+      ? ['#d97745', '#f4a261', '#fbc98b']
       : ['#fff8d6', '#ffffff', '#ffe599'];
   const ambTint = new THREE.Color();
   for (let i = 0; i < ambCount; i++) {
@@ -2831,7 +3082,7 @@ export function buildCircuitScene(
   ambTex.userData = { shared: true };
   const ambMat = new THREE.PointsMaterial({
     map: ambTex,
-    size: circuit.biome === 'sakura' || circuit.biome === 'autumn' ? 2.1 : 1.5,
+    size: circuit.biome === 'sakura' || circuit.biome === 'autumn' ? 2.1 : circuit.biome === 'alpine' || circuit.biome === 'coast' || circuit.biome === 'beach' ? 1.8 : 1.5,
     vertexColors: true,
     transparent: true,
     opacity: circuit.biome === 'city' || circuit.biome === 'volcano' ? 0.78 : 0.62,
@@ -2844,9 +3095,9 @@ export function buildCircuitScene(
 
   const ambientParticles: SceneAmbientParticles = {
     points: ambPoints,
-    driftX: circuit.biome === 'alpine' ? 3.2 : 2.1,
-    driftZ: 1.4,
-    speedY: circuit.biome === 'volcano' ? 4.8 : circuit.biome === 'alpine' ? -4.2 : -1.8,
+    driftX: circuit.biome === 'alpine' || circuit.biome === 'desert' ? 3.2 : circuit.biome === 'beach' ? 2.8 : circuit.biome === 'coast' ? 1.7 : 2.1,
+    driftZ: circuit.biome === 'coast' || circuit.biome === 'beach' ? 2.2 : 1.4,
+    speedY: circuit.biome === 'volcano' ? 4.8 : circuit.biome === 'alpine' ? -4.2 : circuit.biome === 'desert' ? 0.35 : circuit.biome === 'coast' || circuit.biome === 'beach' ? -0.8 : -1.8,
     spanY: 30,
     minY: 0.5,
   };
