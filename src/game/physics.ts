@@ -4,7 +4,6 @@ import {
   computeTrackHeading,
   findNearestTrackSample,
   getCircuitDropZones,
-  getTrackBankAngle,
   getTrackSurfaceHeight,
   isTInZone,
   normalizeAngleDiff,
