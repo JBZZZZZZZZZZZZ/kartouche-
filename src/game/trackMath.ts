@@ -368,6 +368,49 @@ export function sampleTrackAtT(samples: TrackSample[], t: number): TrackSample {
   return samples[idx];
 }
 
+/**
+ * Smoothly interpolates a point on the visible track ribbon.
+ * sampleTrackAtT intentionally remains the nearest discrete sample for callers that
+ * use sample indices; visual alignment should use this continuous variant.
+ */
+export function interpolateTrackSampleAtT(samples: TrackSample[], t: number): TrackSample {
+  const n = samples.length;
+  if (n < 2) {
+    throw new RangeError('interpolateTrackSampleAtT requires at least two track samples');
+  }
+
+  const wrapped = ((t % 1) + 1) % 1;
+  const scaled = wrapped * n;
+  const index = Math.floor(scaled) % n;
+  const alpha = scaled - Math.floor(scaled);
+  const a = samples[index];
+  const b = samples[(index + 1) % n];
+  const lerp = (start: number, end: number) => start + (end - start) * alpha;
+
+  const tangentX = lerp(a.tx, b.tx);
+  const tangentY = lerp(a.ty, b.ty);
+  const tangentZ = lerp(a.tz, b.tz);
+  const tangentLength = Math.hypot(tangentX, tangentY, tangentZ) || 1;
+  const rightX = lerp(a.rx, b.rx);
+  const rightZ = lerp(a.rz, b.rz);
+  const rightLength = Math.hypot(rightX, rightZ) || 1;
+
+  return {
+    t: wrapped,
+    x: lerp(a.x, b.x),
+    y: lerp(a.y, b.y),
+    z: lerp(a.z, b.z),
+    tx: tangentX / tangentLength,
+    ty: tangentY / tangentLength,
+    tz: tangentZ / tangentLength,
+    rx: rightX / rightLength,
+    rz: rightZ / rightLength,
+    bank: lerp(a.bank, b.bank),
+    isIce: alpha < 0.5 ? a.isIce : b.isIce,
+    isMud: alpha < 0.5 ? a.isMud : b.isMud,
+  };
+}
+
 export function calculateTrackDistance(samples: TrackSample[]): number {
   let total = 0;
   for (let i = 0; i < samples.length; i++) {
