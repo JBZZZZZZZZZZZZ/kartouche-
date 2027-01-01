@@ -392,7 +392,8 @@ test('collisions share separation by mass and soften head-on contacts', () => {
 test('AI uses circuit width, brakes for tight corners, and commits to an unlocked shortcut', () => {
   const stadium = getCircuitById('stadium');
   const samples = buildTrackSamples(stadium, 420);
-  const start = samples[128];
+  // Use the long opening straight so lateral correction is not masked by spline curvature.
+  const start = samples[20];
   const paint = getCharacterPaint('maya');
   const baseBot = createInitialKartState({
     id: 40, name: 'IA', isHuman: false, playerSlot: 4, characterId: 'maya',
