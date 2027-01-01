@@ -518,6 +518,7 @@ export function stepKartPhysics(
   // Locate nearest track segment
   const nearest = findNearestTrackSample(samples, kart.x, kart.z, sampleHintIdx);
   const trackHalfW = circuit.roadHalfWidth;
+  const trackGrip = Math.max(0.82, Math.min(1.12, circuit.gripMultiplier));
   kart.trackT = nearest.t;
   kart.distFromCenter = nearest.distXZ;
   kart.onRoad = nearest.distXZ <= trackHalfW + 0.9;
@@ -573,7 +574,6 @@ export function stepKartPhysics(
 
     // Steering & Automatic Drift logic (smooth analog curve + forgiving auto corner drift)
     kart.steerAngle = dampScalar(kart.steerAngle, steerInput, Math.abs(steerInput) > 0.05 ? 11.5 : 16.0, dt);
-    const trackGrip = Math.max(0.82, Math.min(1.12, circuit.gripMultiplier));
     const baseHandle = computeHandlingFromStats(kart.stats) * trackGrip;
 
     if (kart.spinoutTimer <= 0 && kart.freezeTimer <= 0 && kart.stallTimer <= 0) {
