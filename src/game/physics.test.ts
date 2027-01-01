@@ -409,6 +409,10 @@ test('AI uses circuit width, brakes for tight corners, and commits to an unlocke
   assert.equal(cornerInput.brake, true, 'AI should brake when approaching a tight corner above its target speed');
   assert.equal(cornerInput.throttle, false, 'AI should not accelerate while actively braking');
 
+  const trailingBot = { ...fastBot, speed: 30 };
+  const trailingInput = buildAiControlInput(trailingBot, citySamples, '200cc', -1, 1 / 60, city, 1);
+  assert.equal(trailingInput.brake, false, 'catch-up pacing must not make a trailing AI brake unnecessarily');
+
   // The city shortcut opens on lap two; AI should steer toward its right-side entrance only then.
   const shortcut = city.modules?.secretPaths?.[0];
   assert.ok(shortcut, 'city should define a shortcut');
