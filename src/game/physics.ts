@@ -391,23 +391,44 @@ export function recoverKartToTrack(
   leaderLap = 1
 ): void {
   const nearest = findNearestTrackSample(samples, kart.x, kart.z, Math.floor(kart.trackT * samples.length));
-  // Prefer nearest safe track centerline slightly ahead, avoiding any collapsed trackChunk!
-  const safeSample = interpolateTrackSampleAtT(samples, nearest.t);
+  // Search outward from the nearest point for a surface that is neither a bridge gap
+  // nor a collapsed track chunk. Prefer the centreline, then a safe lateral shoulder.
+  let safeSample = interpolateTrackSampleAtT(samples, nearest.t);
   let safeLat = 0;
   if (circuit) {
-    if (!isChunkActiveForSafeRecovery(circuit, safeSample.t, 0, leaderLap)) {
-      if (isChunkActiveForSafeRecovery(circuit, safeSample.t, circuit.roadHalfWidth * 0.55, leaderLap)) {
-        safeLat = circuit.roadHalfWidth * 0.55;
-      } else if (isChunkActiveForSafeRecovery(circuit, safeSample.t, -circuit.roadHalfWidth * 0.55, leaderLap)) {
-        safeLat = -circuit.roadHalfWidth * 0.55;
+    const dropZones = getCircuitDropZones(circuit);
+    const lateralCandidates = [0, circuit.roadHalfWidth * 0.55, -circuit.roadHalfWidth * 0.55];
+    let foundSafePoint = false;
+
+    for (let step = 0; step <= 50 && !foundSafePoint; step++) {
+      const distance = step * 0.01;
+      const offsets = step === 0 ? [0] : [distance, -distance];
+      for (const offset of offsets) {
+        const candidate = interpolateTrackSampleAtT(samples, nearest.t + offset);
+        if (isTInZone(candidate.t, dropZones)) continue;
+        for (const lateral of lateralCandidates) {
+          if (!isChunkActiveForSafeRecovery(circuit, candidate.t, lateral, leaderLap)) continue;
+          safeSample = candidate;
+          safeLat = lateral;
+          foundSafePoint = true;
+          break;
+        }
+        if (foundSafePoint) break;
       }
     }
   }
+
   kart.x = safeSample.x + safeSample.rx * safeLat;
   kart.y = (circuit
     ? getTrackSurfaceHeight(safeSample, safeLat, circuit.roadHalfWidth)
     : safeSample.y + 0.08) + 1.8;
   kart.z = safeSample.z + safeSample.rz * safeLat;
+  kart.trackT = safeSample.t;
+  kart.distFromCenter = Math.abs(safeLat);
+  kart.onRoad = true;
+  kart.onIce = safeSample.isIce && kart.category !== 'hover';
+  kart.onMud = safeSample.isMud && kart.category !== 'hover';
+  kart.progress = (kart.lap - 1) + safeSample.t;
   kart.vy = 0;
   kart.heading = computeTrackHeading(safeSample);
   kart.speed = Math.max(8, kart.speed * 0.35);
