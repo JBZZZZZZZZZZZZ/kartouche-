@@ -61,6 +61,7 @@ import {
   findNearestTrackSample,
   getTrackBankAngle,
   getTrackSurfaceHeight,
+  interpolateTrackSampleAtT,
   normalizeAngleDiff,
   sampleTrackAtT,
   type TrackSample,
@@ -949,7 +950,7 @@ export class KartEngine {
       // Put human players at the rear rows for an unobstructed chase camera & exciting overtakes
       const gridPos = isTT ? 0 : rosterCount - 1 - i;
       const row = Math.floor(gridPos / 2);
-      const colOffset = isTT ? 0 : gridPos % 2 === 0 ? -2.6 : 2.6;
+      const colOffset = isTT ? 0 : gridPos % 2 === 0 ? -3.2 : 3.2;
 
       const ks = createInitialKartState({
         id: i,
@@ -3534,7 +3535,7 @@ export class KartEngine {
       // Reuse it for visuals instead of scanning 77 track samples again per kart and render frame.
       const roadSample =
         !isBattle && this.samples.length > 0
-          ? sampleTrackAtT(this.samples, k.trackT)
+          ? interpolateTrackSampleAtT(this.samples, k.trackT)
           : undefined;
       const roadDx = roadSample ? k.x - roadSample.x : 0;
       const roadDz = roadSample ? k.z - roadSample.z : 0;
