@@ -556,7 +556,7 @@ export function stepKartPhysics(
 
     if (kart.spinoutTimer <= 0 && kart.freezeTimer <= 0 && kart.stallTimer <= 0) {
       // Optional hop/trick jump on keyboard Space/Shift
-      if (input.driftJustPressed && kart.grounded && kart.speed > 10.0 && !kart.drifting && !kart.fallen) {
+      if (input.driftJustPressed && kart.category !== 'moto' && kart.grounded && kart.speed > 10.0 && !kart.drifting && !kart.fallen) {
         kart.vy = Math.max(kart.vy, 5.4);
         kart.grounded = false;
         kart.squashY = 1.15;
@@ -937,7 +937,7 @@ export function stepKartPhysics(
     Math.abs(steerInput) < 0.28 &&
     kart.speed > 11 &&
     !kart.fallen;
-  kart.wheelieAngle = dampScalar(kart.wheelieAngle, wantsWheelie ? -0.31 : 0, wantsWheelie ? 8.5 : 11, dt);
+  kart.wheelieAngle = dampScalar(kart.wheelieAngle, wantsWheelie ? 0.31 : 0, wantsWheelie ? 8.5 : 11, dt);
 
   // Visual pitch, roll, wheel spin & squash recovery (motos lean much deeper into turns!)
   const leanMult = kart.category === 'moto' ? 2.6 : 1.0;
