@@ -4,6 +4,7 @@ import {
   computeTrackHeading,
   findNearestTrackSample,
   getCircuitDropZones,
+  getTrackBankAngle,
   getTrackSurfaceHeight,
   isTInZone,
   normalizeAngleDiff,
@@ -959,7 +960,7 @@ export function stepKartPhysics(
     : Math.max(-0.4, Math.min(0.45, kart.vy * 0.035));
   const targetRoll = kart.drifting
     ? kart.driftDir * 0.14 * leanMult
-    : steerInput * Math.min(1, kart.speed / 28) * 0.09 * leanMult + Math.atan(Math.sin(afterNear.sample.bank) * 0.45);
+    : steerInput * Math.min(1, kart.speed / 28) * 0.09 * leanMult;
   kart.pitch = dampScalar(kart.pitch, targetPitch, 10, dt);
   kart.roll = dampScalar(kart.roll, targetRoll, 10, dt);
   kart.wheelSpin += kart.speed * dt * 2.2;
