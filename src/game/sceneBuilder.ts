@@ -96,7 +96,8 @@ export function addCumulusClouds(
     metalness: 0.0,
   });
 
-  const totalPuffs = count * 5;
+  // Seven overlapping lobes create fuller, less repetitive silhouettes while staying one draw call.
+  const totalPuffs = count * 7;
   const inst = new THREE.InstancedMesh(puffGeo, puffMat, totalPuffs);
   const dummy = new THREE.Object3D();
   const col = new THREE.Color();
@@ -116,6 +117,8 @@ export function addCumulusClouds(
       [15, -0.8, -2, 13.5, 9.5, 11],
       [-6, 6.2, -3, 12, 9, 10],
       [8, 5.2, 4, 10.5, 8, 9.5],
+      [-23, 2.2, -7, 10.5, 7.2, 9.4],
+      [22, 2.8, 7, 11.2, 7.5, 9.8],
     ];
     offsets.forEach(([ox, oy, oz, sx, sy, sz], pi) => {
       dummy.position.set(cx + ox * scale, cy + oy * scale, cz + oz * scale);
@@ -264,8 +267,15 @@ export function buildHorizonTerrainRing(
   const outerH = biome === 'city' ? 42 : biome === 'coast' || biome === 'beach' ? 28 : 48;
   const outerAmp = biome === 'canyon' || biome === 'alpine' || biome === 'volcano' ? 88 : 52;
 
-  buildRing(innerRadius, 120, innerH, innerAmp, 64, 0.3, `#${tintA.getHexString()}`, innerTex, isMesa);
-  buildRing(outerRadius, 180, outerH, outerAmp, 72, 2.1, `#${tintB.getHexString()}`, outerTex, isMesa);
+  // More angular samples soften the distant skyline without adding extra draw calls.
+  buildRing(innerRadius, 120, innerH, innerAmp, 96, 0.3, `#${tintA.getHexString()}`, innerTex, isMesa);
+  buildRing(outerRadius, 180, outerH, outerAmp, 112, 2.1, `#${tintB.getHexString()}`, outerTex, isMesa);
+
+  // A fog-tinted third ridge creates atmospheric depth behind the nearer mountains.
+  const tintC = new THREE.Color(groundColor).lerp(new THREE.Color(fogColor), 0.72);
+  const farH = biome === 'city' || biome === 'stadium' ? 18 : biome === 'coast' || biome === 'beach' ? 22 : 26;
+  const farAmp = biome === 'canyon' || biome === 'alpine' || biome === 'volcano' ? 34 : 24;
+  buildRing(1020, 280, farH, farAmp, 120, 4.4, `#${tintC.getHexString()}`, outerTex, false);
 }
 
 function buildRoadRibbonWithKerbs(
@@ -1539,7 +1549,7 @@ function populateBiomeScenery(
     });
     const tCount = 165;
     const trunks = new THREE.InstancedMesh(trunkGeo, trunkMat, tCount);
-    const crowns = new THREE.InstancedMesh(crownGeo, crownMat, tCount * 2);
+    const crowns = new THREE.InstancedMesh(crownGeo, crownMat, tCount * 3);
     const autumnPalette = ['#e63946', '#f77f00', '#fcbf49', '#e85d04', '#dc2f02'];
     let cIdx = 0;
     for (let i = 0; i < tCount; i++) {
@@ -1564,6 +1574,16 @@ function populateBiomeScenery(
       dummy.updateMatrix();
       crowns.setMatrixAt(cIdx, dummy.matrix);
       tint.set(autumnPalette[(i + 2) % autumnPalette.length]);
+      crowns.setColorAt(cIdx++, tint);
+
+      // A third offset canopy lobe breaks the repeated spherical-tree silhouette.
+      const crownAngle = i * 0.73 + 1.9;
+      dummy.position.set(p.x + Math.cos(crownAngle) * 1.35 * sc, 7.05 * sc, p.z + Math.sin(crownAngle) * 1.35 * sc);
+      dummy.scale.set(sc * 0.68, sc * 0.74, sc * 0.68);
+      dummy.rotation.set(0.08, crownAngle * 1.2, -0.06);
+      dummy.updateMatrix();
+      crowns.setMatrixAt(cIdx, dummy.matrix);
+      tint.set(autumnPalette[(i + 4) % autumnPalette.length]);
       crowns.setColorAt(cIdx++, tint);
       addBlob(p.x, -0.22, p.z, 3.8 * sc);
     }
@@ -1835,7 +1855,7 @@ function populateBiomeScenery(
     });
     const sCount = 165;
     const trunks = new THREE.InstancedMesh(trunkGeo, trunkMat, sCount);
-    const crowns = new THREE.InstancedMesh(crownGeo, crownMat, sCount * 2);
+    const crowns = new THREE.InstancedMesh(crownGeo, crownMat, sCount * 3);
     const sakuraPalette = ['#f9a8d4', '#fbcfe8', '#f472b6', '#ffe4e6'];
     let cIdx = 0;
     for (let i = 0; i < sCount; i++) {
@@ -1860,6 +1880,16 @@ function populateBiomeScenery(
       dummy.updateMatrix();
       crowns.setMatrixAt(cIdx, dummy.matrix);
       tint.set(sakuraPalette[(i + 1) % sakuraPalette.length]);
+      crowns.setColorAt(cIdx++, tint);
+
+      // Third blossom cluster fills gaps between the two larger canopy masses.
+      const crownAngle = i * 0.61 + 2.2;
+      dummy.position.set(p.x + Math.cos(crownAngle) * 1.3 * sc, 6.9 * sc, p.z + Math.sin(crownAngle) * 1.3 * sc);
+      dummy.scale.set(sc * 0.7, sc * 0.72, sc * 0.7);
+      dummy.rotation.set(0.04, crownAngle, 0.03);
+      dummy.updateMatrix();
+      crowns.setMatrixAt(cIdx, dummy.matrix);
+      tint.set(sakuraPalette[(i + 2) % sakuraPalette.length]);
       crowns.setColorAt(cIdx++, tint);
       addBlob(p.x, -0.22, p.z, 3.8 * sc);
     }
@@ -2767,7 +2797,7 @@ export function buildCircuitScene(
   }
 
   // Single-draw-call bounded ambient particle atmosphere per biome (sakura petals, snow, embers, dust, sparkles!)
-  const ambCount = 110;
+  const ambCount = 140;
   const ambPos = new Float32Array(ambCount * 3);
   const ambCol = new Float32Array(ambCount * 3);
   const ambPaletteHex =
