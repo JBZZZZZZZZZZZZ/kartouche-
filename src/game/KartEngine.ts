@@ -3770,10 +3770,8 @@ export class KartEngine {
     cam.up.set(0, flipFaceToFace ? -1 : 1, 0);
     cam.lookAt(look);
 
-    // Keep the game horizon upright at all times. Vehicle lean and drifting are
-    // communicated by the kart and track motion, never by rolling the camera.
-    this.camRoll[camIdx] = 0;
-    cam.rotation.z = 0;
+    // cam.up is the sole source of camera orientation; do not apply a second
+    // Euler rotation after lookAt(), which can twist the view as the camera moves.
 
     // Wide dynamic FOV surging dramatically on high speed, glide, boosts, Star Power, Cannon & Bullet Bill!
     const isWarp = k.bulletTimer > 0 || k.vehicleMode === 'cannon';
