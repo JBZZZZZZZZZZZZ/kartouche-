@@ -169,8 +169,10 @@ export interface EngineCallbacks {
 
 const MAX_PARTICLES = 260;
 const MAX_DUST_PARTICLES = 180;
-// Software-rendered WebGL is intentionally capped, but 80ms caused a visibly choppy 12fps ceiling.
+// Software-rendered WebGL is intentionally capped at ~30fps; hardware rendering is capped at 60fps
+// so 90/120/144Hz displays do not render duplicate frames between 60Hz simulation steps.
 const SOFTWARE_GL_FRAME_DELAY_MS = 33;
+const TARGET_RENDER_INTERVAL_MS = 1000 / 60;
 const SOFTWARE_GL_SYNC_POLL_MS = 4;
 const _dummy = new THREE.Object3D();
 const _tmpCamPos = new THREE.Vector3();
@@ -381,6 +383,7 @@ export class KartEngine {
   private dustColDirty = false;
   private localSlotsSet = new Set<number>();
   private lastFrameMs = 0;
+  private nextRenderAtMs = 0;
   private disposed = false;
   private resizeObserver: ResizeObserver;
 
@@ -2048,6 +2051,22 @@ export class KartEngine {
   private tick = (): void => {
     if (this.disposed) return;
     const now = performance.now();
+
+    // The simulation already runs at a fixed 60Hz. Avoid doing a full visual update/render
+    // on every refresh of high-refresh-rate displays; preserve cadence with a deadline accumulator.
+    if (!this.isSoftwareGl) {
+      if (this.nextRenderAtMs === 0 || now - this.nextRenderAtMs > 200) {
+        this.nextRenderAtMs = now;
+      }
+      if (now + 0.5 < this.nextRenderAtMs) {
+        this.scheduleNextTick();
+        return;
+      }
+      do {
+        this.nextRenderAtMs += TARGET_RENDER_INTERVAL_MS;
+      } while (this.nextRenderAtMs <= now);
+    }
+
     const rawDt = (now - this.lastFrameMs) / 1000;
     this.lastFrameMs = now;
     const clampedDt = Math.min(0.05, Math.max(0.004, rawDt));
