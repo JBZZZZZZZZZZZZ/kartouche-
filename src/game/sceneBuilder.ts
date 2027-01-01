@@ -30,7 +30,7 @@ import {
   createWaterRippleTexture,
 } from './textures';
 import { OFFROAD_RAIL_OFFSET, sampleOffroadHeightOffset } from './physics';
-import { getCircuitBridgeTs, getCircuitDropZones, getCircuitGroundY, isTInZone, normalizeAngleDiff, sampleTrackAtT, type TrackSample } from './trackMath';
+import { getCircuitBridgeTs, getCircuitDropZones, getCircuitGroundY, getTrackSurfaceHeight, isTInZone, normalizeAngleDiff, sampleTrackAtT, type TrackSample } from './trackMath';
 import type { CircuitDef } from './types';
 
 export interface SceneFlagAnimState {
@@ -592,7 +592,7 @@ function buildTrackObstacles(
     const ox = s.x + s.rx * obs.lateralOffset;
     const oz = s.z + s.rz * obs.lateralOffset;
     const group = new THREE.Group();
-    group.position.set(ox, s.y, oz);
+    group.position.set(ox, getTrackSurfaceHeight(s, obs.lateralOffset, circuit.roadHalfWidth), oz);
 
     if (obs.kind === 'barrel') {
       const drum = new THREE.Mesh(new THREE.CylinderGeometry(1.15, 1.15, 2.2, 16), barrelBodyMat);
@@ -2614,9 +2614,17 @@ export function buildCircuitScene(
       const halo = new THREE.Sprite(boxGlowMat);
       halo.scale.set(3.8, 3.8, 1);
       grp.add(core, ring, halo);
-      grp.position.set(s.x + s.rx * lat, s.y + 1.65, s.z + s.rz * lat);
+      const boxX = s.x + s.rx * lat;
+      const boxZ = s.z + s.rz * lat;
+      const boxSurfaceY = getTrackSurfaceHeight(s, lat, circuit.roadHalfWidth);
+      grp.position.set(boxX, boxSurfaceY + 1.65, boxZ);
       scene.add(grp);
-      itemBoxes.push({ mesh: grp, sample: { ...s, x: s.x + s.rx * lat, z: s.z + s.rz * lat }, t: it, respawnTimer: 0 });
+      itemBoxes.push({
+        mesh: grp,
+        sample: { ...s, x: boxX, y: boxSurfaceY, z: boxZ },
+        t: it,
+        respawnTimer: 0,
+      });
     });
   });
 
@@ -2653,9 +2661,16 @@ export function buildCircuitScene(
       coin.add(halo);
       const cx = s.x + s.rx * arc.lateralOffset;
       const cz = s.z + s.rz * arc.lateralOffset;
-      coin.position.set(cx, s.y + 0.98, cz);
+      const coinSurfaceY = getTrackSurfaceHeight(s, arc.lateralOffset, circuit.roadHalfWidth);
+      coin.position.set(cx, coinSurfaceY + 0.98, cz);
       scene.add(coin);
-      coinMeshes.push({ mesh: coin, sample: { ...s, x: cx, z: cz }, lateral: arc.lateralOffset, t, respawnTimer: 0 });
+      coinMeshes.push({
+        mesh: coin,
+        sample: { ...s, x: cx, y: coinSurfaceY, z: cz },
+        lateral: arc.lateralOffset,
+        t,
+        respawnTimer: 0,
+      });
     }
   });
 
