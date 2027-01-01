@@ -12,6 +12,7 @@ import {
   getCircuitBridgeTs,
   getCircuitDropZones,
   getCircuitReliefHeight,
+  getCircuitGroundY,
   sampleTrackAtT,
 } from './trackMath';
 import { CUPS, MAX_RACE_COINS } from './catalog';
@@ -119,6 +120,11 @@ test('all circuits receive deterministic raised bridges, rolling relief and a ju
   assert.equal(CIRCUITS.length, 10);
   for (const circuit of CIRCUITS) {
     const [bridgeA, bridgeB] = getCircuitBridgeTs(circuit);
+    const relievedSamples = buildTrackSamples(circuit, 420);
+    assert.ok(
+      relievedSamples.every((sample) => sample.y >= getCircuitGroundY(circuit) + 0.34),
+      `${circuit.id} track should remain above the terrain plane`
+    );
     assert.ok(getCircuitReliefHeight(circuit, bridgeA) > 2.8, `${circuit.id} first bridge should rise above the baseline`);
     assert.ok(getCircuitReliefHeight(circuit, bridgeB) > 2.3, `${circuit.id} second bridge should rise above the baseline`);
     assert.deepEqual(getCircuitBridgeTs(circuit), getCircuitBridgeTs(circuit), 'bridge placement must be deterministic');
