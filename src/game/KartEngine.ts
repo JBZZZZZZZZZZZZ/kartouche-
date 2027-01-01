@@ -3733,7 +3733,7 @@ export class KartEngine {
       const mobileScale = isPortrait ? 0.82 : 1;
       const back = ((this.cameraMode === 'close' ? 7.8 : this.cameraMode === 'high' ? 14.0 : 10.6) + (isSplit ? 0.8 : 0)) * mobileScale;
       const height = ((this.cameraMode === 'close' ? 3.55 : this.cameraMode === 'high' ? 9.2 : 4.4) + (isSplit ? 0.55 : 0)) * (isPortrait ? 0.9 : 1);
-      const boostExtra = k.boostTimer > 0 || k.starTimer > 0 || k.bulletTimer > 0 ? 1.6 : 0;
+      const boostExtra = k.bulletTimer > 0 || k.vehicleMode === 'cannon' ? 0.75 : k.boostTimer > 0 || k.starTimer > 0 ? 0.35 : 0;
       const camYaw = k.heading + (k.drifting ? k.driftDir * 0.15 : 0);
 
       _tmpCamPos.set(
@@ -3752,12 +3752,16 @@ export class KartEngine {
     pos.lerp(_tmpCamPos, damp);
     look.lerp(_tmpLook, 1 - Math.exp(-11.5 * dt));
 
-    const shake = trauma * trauma * 0.65;
-    cam.position.set(
-      pos.x + (Math.random() - 0.5) * shake,
-      pos.y + (Math.random() - 0.5) * shake,
-      pos.z
-    );
+    const shake = trauma * trauma * 0.42;
+    // Use smooth, deterministic camera motion instead of per-frame random jitter.
+    const shakeTime = this.raceTime;
+    const shakeX =
+      Math.sin(shakeTime * 31.7 + camIdx * 2.7) * shake * 0.42 +
+      Math.sin(shakeTime * 17.3 + camIdx * 1.1) * shake * 0.16;
+    const shakeY =
+      Math.sin(shakeTime * 27.1 + camIdx * 3.9) * shake * 0.36 +
+      Math.sin(shakeTime * 13.9 + camIdx * 0.8) * shake * 0.14;
+    cam.position.set(pos.x + shakeX, pos.y + shakeY, pos.z);
     const flipFaceToFace =
       !orbitFinish &&
       this.localKartIndices.length === 2 &&
@@ -3786,12 +3790,12 @@ export class KartEngine {
     // nearly disappear on mobile during boosts and high-speed sections.
     const portraitFovOffset = cam.aspect < 0.8 ? -3 : 0;
     const targetFov = isWarp
-      ? 84 + portraitFovOffset
+      ? 79 + portraitFovOffset
       : isSuper
-      ? 78 + portraitFovOffset
+      ? 73 + portraitFovOffset
       : isGlide
-      ? 70 + Math.min(6, Math.max(0, k.speed - 30) * 0.18) + portraitFovOffset
-      : 58 + Math.min(10, Math.max(0, k.speed) * 0.24) + portraitFovOffset;
+      ? 68 + Math.min(5, Math.max(0, k.speed - 30) * 0.14) + portraitFovOffset
+      : 57 + Math.min(9, Math.max(0, k.speed) * 0.18) + portraitFovOffset;
     const fovRate = isWarp || isSuper ? 8.0 : 6.5;
     const nextFov = cam.fov + (targetFov - cam.fov) * (1 - Math.exp(-fovRate * dt));
     if (Math.abs(nextFov - cam.fov) > 0.05) {
