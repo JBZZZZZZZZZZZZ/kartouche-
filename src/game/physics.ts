@@ -3,6 +3,8 @@ import {
   computeCombinedStats,
   computeTrackHeading,
   findNearestTrackSample,
+  getCircuitDropZones,
+  isTInZone,
   normalizeAngleDiff,
   sampleTrackAtT,
   type TrackSample,
@@ -292,6 +294,7 @@ export function createInitialKartState(params: {
     shrinkTimer: 0,
     stallTimer: 0,
     trickAnimTimer: 0,
+    wheelieAngle: 0,
     slowMalusTimer: 0,
     smokeMalusTimer: 0,
     activeMalusLabel: null,
@@ -402,6 +405,7 @@ export function recoverKartToTrack(
     kart.vehicleMode = 'standard';
   }
   kart.glidePitch = 0;
+  kart.wheelieAngle = 0;
   kart.fallen = false;
   kart.grounded = false;
   kart.recoverTimer = 0.75;
@@ -721,7 +725,8 @@ export function stepKartPhysics(
   const afterNear = findNearestTrackSample(samples, kart.x, kart.z, nearest.index);
   const wallLimit = trackHalfW + GUARDRAIL_WALL_PAD;
 
-  if (afterNear.distXZ > wallLimit) {
+  const insideDropZone = isTInZone(afterNear.t, getCircuitDropZones(circuit));
+  if (afterNear.distXZ > wallLimit && !insideDropZone) {
     const sign = afterNear.signedLateral >= 0 ? 1 : -1;
     kart.x = afterNear.sample.x + afterNear.sample.rx * sign * wallLimit;
     kart.z = afterNear.sample.z + afterNear.sample.rz * sign * wallLimit;
@@ -762,11 +767,19 @@ export function stepKartPhysics(
 
   // Vertical elevation, off-road dunes/bumps, jumps, falling & auto-recovery
   const onRoadAfter = afterNear.distXZ <= trackHalfW + 1.0;
+  const onDropZone = isTInZone(afterNear.t, getCircuitDropZones(circuit));
+  // A kart that reaches the bridge break below deck height falls instead of snapping to road.
+  if (onDropZone && !kart.fallen && kart.y <= afterNear.sample.y + 0.65) {
+    kart.fallen = true;
+    kart.grounded = false;
+    kart.vy = Math.min(0, kart.vy);
+    events.fellOffTrack = true;
+  }
   const offroadBump = onRoadAfter
     ? 0
     : sampleOffroadHeightOffset(afterNear.distXZ, trackHalfW, afterNear.sample, afterNear.signedLateral >= 0 ? 1 : -1, circuit.biome);
-  const groundY = kart.fallen
-    ? -8.0 // falls down the cliff/water/lava until auto-recovery threshold triggers!
+  const groundY = kart.fallen || onDropZone
+    ? -8.0 // open bridge deck: fall below the track and let the recovery system take over
     : onRoadAfter
     ? afterNear.sample.y
     : afterNear.sample.y + offroadBump;
@@ -779,6 +792,16 @@ export function stepKartPhysics(
         kart.vy = 11.2 + Math.min(5.5, kart.speed * 0.12);
         kart.grounded = false;
         kart.trickDoneInAir = false;
+        // Motorcycle launch from a proper ramp automatically chains a 360° stunt and a trick boost.
+        if (kart.category === 'moto') {
+          kart.trickDoneInAir = true;
+          kart.trickAnimTimer = 0.52;
+          kart.boostTimer = Math.max(kart.boostTimer, 1.05);
+          kart.boostStrength = Math.max(kart.boostStrength, 11.8);
+          events.trick = true;
+          events.boosted = true;
+          events.boostTier = 1;
+        }
         kart.lastPadHitTime = raceTime;
         events.jumped = true;
       }
@@ -904,6 +927,17 @@ export function stepKartPhysics(
       events.boostTier = 2;
     }
   }
+
+  // A steady throttle + held drift/hop button lifts the front wheel of motorcycles.
+  const wantsWheelie =
+    kart.category === 'moto' &&
+    kart.grounded &&
+    input.drift &&
+    (input.throttle || (input.throttleAnalog ?? 0) > 0.2) &&
+    Math.abs(steerInput) < 0.28 &&
+    kart.speed > 11 &&
+    !kart.fallen;
+  kart.wheelieAngle = dampScalar(kart.wheelieAngle, wantsWheelie ? -0.31 : 0, wantsWheelie ? 8.5 : 11, dt);
 
   // Visual pitch, roll, wheel spin & squash recovery (motos lean much deeper into turns!)
   const leanMult = kart.category === 'moto' ? 2.6 : 1.0;
