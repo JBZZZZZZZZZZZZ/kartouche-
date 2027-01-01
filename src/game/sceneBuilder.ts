@@ -30,7 +30,7 @@ import {
   createWaterRippleTexture,
 } from './textures';
 import { OFFROAD_RAIL_OFFSET, sampleOffroadHeightOffset } from './physics';
-import { getCircuitBridgeTs, getCircuitDropZones, isTInZone, normalizeAngleDiff, sampleTrackAtT, type TrackSample } from './trackMath';
+import { getCircuitBridgeTs, getCircuitDropZones, getCircuitGroundY, isTInZone, normalizeAngleDiff, sampleTrackAtT, type TrackSample } from './trackMath';
 import type { CircuitDef } from './types';
 
 export interface SceneFlagAnimState {
@@ -1975,12 +1975,7 @@ export function buildCircuitScene(
   scene.add(rim);
 
   // Procedural PBR ground (dunes, wind striations & pebbles on desert/canyon/beach)
-  const groundY =
-    circuit.biome === 'coast' || circuit.biome === 'beach'
-      ? -0.9
-      : circuit.biome === 'volcano'
-      ? -2.6
-      : -0.3;
+  const groundY = getCircuitGroundY(circuit);
   const groundSet = createGroundTextures(renderer, circuit.groundColor, circuit.groundAccent, circuit.biome, 42);
   const ground = new THREE.Mesh(
     new THREE.CircleGeometry(1060, 72),
