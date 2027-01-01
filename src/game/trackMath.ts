@@ -139,15 +139,12 @@ export function getCircuitGroundY(circuit: CircuitDef): number {
 }
 
 /**
- * A short bridge break follows one of the circuit's existing launch ramps.
- * The same deterministic gap is used by scene geometry and kart physics.
+ * Artificial bridge drop zones were removed from all circuits.
+ * Launch ramps remain as normal jump features, but the road deck is continuous.
+ * Keep this helper as the shared source for physics and rendering compatibility.
  */
-export function getCircuitDropZones(circuit: CircuitDef): [number, number][] {
-  if (circuit.rampTs.length === 0) return [];
-  const phase = getCircuitReliefPhase(circuit.id);
-  const rampIndex = Math.floor(phase * circuit.rampTs.length) % circuit.rampTs.length;
-  const start = (circuit.rampTs[rampIndex] + 0.0014) % 1;
-  return [[start, (start + 0.0062) % 1]];
+export function getCircuitDropZones(_circuit: CircuitDef): [number, number][] {
+  return [];
 }
 
 export function buildTrackSamples(circuit: CircuitDef, count = 520, mirror = false): TrackSample[] {
@@ -223,49 +220,94 @@ export function findNearestTrackSample(
   hintIndex?: number
 ): NearestTrackResult {
   const n = samples.length;
-  let bestI = 0;
-  let bestDistSq = Infinity;
+  if (n < 2) {
+    throw new RangeError('findNearestTrackSample requires at least two track samples');
+  }
+
+  let bestVertex = 0;
+  let bestVertexDistSq = Infinity;
+
+  const scanVertex = (idx: number) => {
+    const sample = samples[idx];
+    const dx = x - sample.x;
+    const dz = z - sample.z;
+    const distSq = dx * dx + dz * dz;
+    if (distSq < bestVertexDistSq) {
+      bestVertexDistSq = distSq;
+      bestVertex = idx;
+    }
+  };
 
   if (hintIndex !== undefined && hintIndex >= 0 && hintIndex < n) {
     const win = 38;
-    for (let o = -win; o <= win; o++) {
-      const idx = (hintIndex + o + n) % n;
-      const s = samples[idx];
-      const d = (x - s.x) ** 2 + (z - s.z) ** 2;
-      if (d < bestDistSq) {
-        bestDistSq = d;
-        bestI = idx;
-      }
+    for (let offset = -win; offset <= win; offset++) {
+      scanVertex((hintIndex + offset + n) % n);
     }
-    if (bestDistSq > 55 * 55) {
-      for (let i = 0; i < n; i++) {
-        const s = samples[i];
-        const d = (x - s.x) ** 2 + (z - s.z) ** 2;
-        if (d < bestDistSq) {
-          bestDistSq = d;
-          bestI = i;
-        }
-      }
+    if (bestVertexDistSq > 55 * 55) {
+      for (let i = 0; i < n; i++) scanVertex(i);
     }
   } else {
-    for (let i = 0; i < n; i++) {
-      const s = samples[i];
-      const d = (x - s.x) ** 2 + (z - s.z) ** 2;
-      if (d < bestDistSq) {
-        bestDistSq = d;
-        bestI = i;
-      }
+    for (let i = 0; i < n; i++) scanVertex(i);
+  }
+
+  // The rendered road is a ribbon between adjacent samples, not a row of isolated points.
+  // Project onto the two segments touching the nearest vertex so physics follows the same
+  // continuous surface used by the road mesh, including across the lap seam.
+  let bestSegment = bestVertex;
+  let bestAlpha = 0;
+  let bestDistSq = Infinity;
+
+  for (const segmentStart of [(bestVertex - 1 + n) % n, bestVertex]) {
+    const a = samples[segmentStart];
+    const b = samples[(segmentStart + 1) % n];
+    const dx = b.x - a.x;
+    const dz = b.z - a.z;
+    const lengthSq = dx * dx + dz * dz;
+    const alpha = lengthSq > 1e-8
+      ? Math.max(0, Math.min(1, ((x - a.x) * dx + (z - a.z) * dz) / lengthSq))
+      : 0;
+    const projectedX = a.x + dx * alpha;
+    const projectedZ = a.z + dz * alpha;
+    const offsetX = x - projectedX;
+    const offsetZ = z - projectedZ;
+    const distSq = offsetX * offsetX + offsetZ * offsetZ;
+
+    if (distSq < bestDistSq) {
+      bestDistSq = distSq;
+      bestSegment = segmentStart;
+      bestAlpha = alpha;
     }
   }
 
-  const sample = samples[bestI];
+  const a = samples[bestSegment];
+  const b = samples[(bestSegment + 1) % n];
+  const lerp = (start: number, end: number) => start + (end - start) * bestAlpha;
+  const rawRightX = lerp(a.rx, b.rx);
+  const rawRightZ = lerp(a.rz, b.rz);
+  const rightLength = Math.hypot(rawRightX, rawRightZ) || 1;
+  const rawTangentLength = Math.hypot(lerp(a.tx, b.tx), lerp(a.ty, b.ty), lerp(a.tz, b.tz)) || 1;
+  const sample: TrackSample = {
+    t: ((bestSegment + bestAlpha) % n) / n,
+    x: lerp(a.x, b.x),
+    y: lerp(a.y, b.y),
+    z: lerp(a.z, b.z),
+    tx: lerp(a.tx, b.tx) / rawTangentLength,
+    ty: lerp(a.ty, b.ty) / rawTangentLength,
+    tz: lerp(a.tz, b.tz) / rawTangentLength,
+    rx: rawRightX / rightLength,
+    rz: rawRightZ / rightLength,
+    bank: lerp(a.bank, b.bank),
+    isIce: bestAlpha < 0.5 ? a.isIce : b.isIce,
+    isMud: bestAlpha < 0.5 ? a.isMud : b.isMud,
+  };
+
   const vx = x - sample.x;
   const vz = z - sample.z;
   const signedLateral = vx * sample.rx + vz * sample.rz;
 
   return {
     sample,
-    index: bestI,
+    index: bestSegment,
     t: sample.t,
     distXZ: Math.sqrt(bestDistSq),
     signedLateral,
@@ -321,6 +363,49 @@ export function sampleTrackAtT(samples: TrackSample[], t: number): TrackSample {
   const w = ((t % 1) + 1) % 1;
   const idx = Math.floor(w * n) % n;
   return samples[idx];
+}
+
+/**
+ * Smoothly interpolates a point on the visible track ribbon.
+ * sampleTrackAtT intentionally remains the nearest discrete sample for callers that
+ * use sample indices; visual alignment should use this continuous variant.
+ */
+export function interpolateTrackSampleAtT(samples: TrackSample[], t: number): TrackSample {
+  const n = samples.length;
+  if (n < 2) {
+    throw new RangeError('interpolateTrackSampleAtT requires at least two track samples');
+  }
+
+  const wrapped = ((t % 1) + 1) % 1;
+  const scaled = wrapped * n;
+  const index = Math.floor(scaled) % n;
+  const alpha = scaled - Math.floor(scaled);
+  const a = samples[index];
+  const b = samples[(index + 1) % n];
+  const lerp = (start: number, end: number) => start + (end - start) * alpha;
+
+  const tangentX = lerp(a.tx, b.tx);
+  const tangentY = lerp(a.ty, b.ty);
+  const tangentZ = lerp(a.tz, b.tz);
+  const tangentLength = Math.hypot(tangentX, tangentY, tangentZ) || 1;
+  const rightX = lerp(a.rx, b.rx);
+  const rightZ = lerp(a.rz, b.rz);
+  const rightLength = Math.hypot(rightX, rightZ) || 1;
+
+  return {
+    t: wrapped,
+    x: lerp(a.x, b.x),
+    y: lerp(a.y, b.y),
+    z: lerp(a.z, b.z),
+    tx: tangentX / tangentLength,
+    ty: tangentY / tangentLength,
+    tz: tangentZ / tangentLength,
+    rx: rightX / rightLength,
+    rz: rightZ / rightLength,
+    bank: lerp(a.bank, b.bank),
+    isIce: alpha < 0.5 ? a.isIce : b.isIce,
+    isMud: alpha < 0.5 ? a.isMud : b.isMud,
+  };
 }
 
 export function calculateTrackDistance(samples: TrackSample[]): number {

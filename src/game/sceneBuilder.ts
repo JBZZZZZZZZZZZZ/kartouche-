@@ -466,7 +466,6 @@ function buildRoadRibbonWithKerbs(
     const prevS = samples[(idxSample - 3 + n) % n];
     const s = samples[idxSample];
     const aheadS = samples[(idxSample + 3) % n];
-    const nextS = samples[(idxSample + 1) % n];
     const bankLift = Math.sin(s.bank) * halfWidth * 0.45;
     const lx = s.x - s.rx * halfWidth;
     const lz = s.z - s.rz * halfWidth;
@@ -575,8 +574,9 @@ function buildRoadRibbonWithKerbs(
       });
     }
 
-    // Leave a real opening in the deck, kerbs, shoulder and guardrails at each bridge break.
-    if (i < n && !isTInZone(s.t, dropZones) && !isTInZone(nextS.t, dropZones)) {
+    // Keep any explicitly configured opening aligned across the deck, kerbs, shoulder and guardrails.
+    // Classify each rendered segment by its midpoint to avoid widening an opening at either edge.
+    if (i < n && !isTInZone((i + 0.5) / n, dropZones)) {
       const a = i * 2;
       indices.push(a, a + 1, a + 2, a + 1, a + 3, a + 2);
       grooveIdx.push(a, a + 1, a + 2, a + 1, a + 3, a + 2);
@@ -2418,28 +2418,7 @@ export function buildCircuitScene(
     scene.add(beam);
   }
 
-  // Dark floor panels below the bridge breaks clearly reveal the fall zones against the biome terrain.
-  const pitHex =
-    circuit.biome === 'coast' || circuit.biome === 'beach'
-      ? '#073447'
-      : circuit.biome === 'volcano'
-      ? '#241019'
-      : circuit.biome === 'city' || circuit.biome === 'stadium'
-      ? '#10172d'
-      : '#20202b';
-  const pitMat = new THREE.MeshStandardMaterial({ color: pitHex, roughness: 0.95, metalness: 0.08 });
-  for (const [startT, endT] of getCircuitDropZones(circuit)) {
-    const span = (endT - startT + 1) % 1;
-    const pitSample = sampleTrackAtT(samples, (startT + span * 0.5) % 1);
-    const pit = new THREE.Mesh(
-      new THREE.PlaneGeometry(circuit.roadHalfWidth * 2.25, 18),
-      pitMat
-    );
-    pit.rotation.x = -Math.PI / 2;
-    pit.rotation.y = Math.atan2(-pitSample.tx, -pitSample.tz);
-    pit.position.set(pitSample.x, groundY + 0.035, pitSample.z);
-    scene.add(pit);
-  }
+  // No artificial pit panels: all circuits now keep a continuous drivable road deck.
 
   // Seamless 360° distant terrain horizon rings eliminate any void past the track
   buildHorizonTerrainRing(

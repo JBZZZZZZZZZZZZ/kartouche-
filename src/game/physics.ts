@@ -5,6 +5,7 @@ import {
   findNearestTrackSample,
   getCircuitDropZones,
   getTrackSurfaceHeight,
+  interpolateTrackSampleAtT,
   isTInZone,
   normalizeAngleDiff,
   sampleTrackAtT,
@@ -250,8 +251,10 @@ export function createInitialKartState(params: {
 }): KartPhysicsState {
   const { startSample, row, colOffset } = params;
   const heading = computeTrackHeading(startSample);
-  const x = startSample.x - startSample.tx * (row * 5.6 + 2.8) + startSample.rx * colOffset;
-  const z = startSample.z - startSample.tz * (row * 5.6 + 2.8) + startSample.rz * colOffset;
+  // Keep a visible gap between rows so long kart bodies do not overlap on the starting grid.
+  const rowOffset = row * 6.6 + 3.3;
+  const x = startSample.x - startSample.tx * rowOffset + startSample.rx * colOffset;
+  const z = startSample.z - startSample.tz * rowOffset + startSample.rz * colOffset;
   const kartDef = getKartById(params.kartId);
   const stats = computeCombinedStats(params.kartId, params.characterId);
 
@@ -290,6 +293,7 @@ export function createInitialKartState(params: {
     onIce: false,
     onMud: false,
     wrongWay: false,
+    wrongWayTimer: 0,
     fallen: false,
     recoverTimer: 0,
     invulnTimer: 0,
@@ -388,23 +392,44 @@ export function recoverKartToTrack(
   leaderLap = 1
 ): void {
   const nearest = findNearestTrackSample(samples, kart.x, kart.z, Math.floor(kart.trackT * samples.length));
-  // Prefer nearest safe track centerline slightly ahead, avoiding any collapsed trackChunk!
-  const safeSample = sampleTrackAtT(samples, nearest.t);
+  // Search outward from the nearest point for a surface that is neither a bridge gap
+  // nor a collapsed track chunk. Prefer the centreline, then a safe lateral shoulder.
+  let safeSample = interpolateTrackSampleAtT(samples, nearest.t);
   let safeLat = 0;
   if (circuit) {
-    if (!isChunkActiveForSafeRecovery(circuit, safeSample.t, 0, leaderLap)) {
-      if (isChunkActiveForSafeRecovery(circuit, safeSample.t, circuit.roadHalfWidth * 0.55, leaderLap)) {
-        safeLat = circuit.roadHalfWidth * 0.55;
-      } else if (isChunkActiveForSafeRecovery(circuit, safeSample.t, -circuit.roadHalfWidth * 0.55, leaderLap)) {
-        safeLat = -circuit.roadHalfWidth * 0.55;
+    const dropZones = getCircuitDropZones(circuit);
+    const lateralCandidates = [0, circuit.roadHalfWidth * 0.55, -circuit.roadHalfWidth * 0.55];
+    let foundSafePoint = false;
+
+    for (let step = 0; step <= 50 && !foundSafePoint; step++) {
+      const distance = step * 0.01;
+      const offsets = step === 0 ? [0] : [distance, -distance];
+      for (const offset of offsets) {
+        const candidate = interpolateTrackSampleAtT(samples, nearest.t + offset);
+        if (isTInZone(candidate.t, dropZones)) continue;
+        for (const lateral of lateralCandidates) {
+          if (!isChunkActiveForSafeRecovery(circuit, candidate.t, lateral, leaderLap)) continue;
+          safeSample = candidate;
+          safeLat = lateral;
+          foundSafePoint = true;
+          break;
+        }
+        if (foundSafePoint) break;
       }
     }
   }
+
   kart.x = safeSample.x + safeSample.rx * safeLat;
   kart.y = (circuit
     ? getTrackSurfaceHeight(safeSample, safeLat, circuit.roadHalfWidth)
     : safeSample.y + 0.08) + 1.8;
   kart.z = safeSample.z + safeSample.rz * safeLat;
+  kart.trackT = safeSample.t;
+  kart.distFromCenter = Math.abs(safeLat);
+  kart.onRoad = true;
+  kart.onIce = safeSample.isIce && kart.category !== 'hover';
+  kart.onMud = safeSample.isMud && kart.category !== 'hover';
+  kart.progress = (kart.lap - 1) + safeSample.t;
   kart.vy = 0;
   kart.heading = computeTrackHeading(safeSample);
   kart.speed = Math.max(8, kart.speed * 0.35);
@@ -430,6 +455,7 @@ export function recoverKartToTrack(
   kart.invulnTimer = 2.0;
   kart.obstacleCooldown = 0.25;
   kart.wrongWay = false;
+  kart.wrongWayTimer = 0;
   kart.lastSafeX = kart.x;
   kart.lastSafeY = circuit
     ? getTrackSurfaceHeight(safeSample, safeLat, circuit.roadHalfWidth)
@@ -437,6 +463,39 @@ export function recoverKartToTrack(
   kart.lastSafeZ = kart.z;
   kart.lastSafeHeading = kart.heading;
   kart.lastSafeT = safeSample.t;
+}
+
+/**
+ * Requires a sustained, clearly reversed heading before showing the wrong-way warning.
+ * Launches, tight corners and brief spin-outs can momentarily oppose the road tangent.
+ */
+export function updateWrongWayState(
+  kart: KartPhysicsState,
+  trackSample: TrackSample,
+  raceTime: number,
+  dt: number,
+  onRoad: boolean
+): boolean {
+  const horizontalTangentLength = Math.hypot(trackSample.tx, trackSample.tz) || 1;
+  const forwardX = -Math.sin(kart.heading);
+  const forwardZ = -Math.cos(kart.heading);
+  const forwardDot =
+    (forwardX * trackSample.tx + forwardZ * trackSample.tz) / horizontalTangentLength;
+  const clearlyReversed =
+    raceTime >= 4 &&
+    kart.speed > 8 &&
+    kart.grounded &&
+    !kart.fallen &&
+    onRoad &&
+    kart.spinoutTimer <= 0.05 &&
+    kart.freezeTimer <= 0 &&
+    forwardDot < -0.72;
+
+  kart.wrongWayTimer = clearlyReversed
+    ? Math.min(1, (kart.wrongWayTimer ?? 0) + dt)
+    : Math.max(0, (kart.wrongWayTimer ?? 0) - dt * 2.5);
+  kart.wrongWay = kart.wrongWayTimer >= 0.55;
+  return kart.wrongWay;
 }
 
 export function stepKartPhysics(
@@ -533,7 +592,7 @@ export function stepKartPhysics(
 
   // Bullet Bill autopilot rocket follows track centerline smoothly at high speed
   if (kart.bulletTimer > 0) {
-    const ahead = sampleTrackAtT(samples, nearest.t + 0.025);
+    const ahead = interpolateTrackSampleAtT(samples, nearest.t + 0.025);
     const desiredHeading = Math.atan2(-(ahead.x - kart.x), -(ahead.z - kart.z));
     const diff = normalizeAngleDiff(desiredHeading - kart.heading);
     kart.heading += diff * Math.min(1, dt * 8.5);
@@ -642,7 +701,7 @@ export function stepKartPhysics(
 
       // Smart Steering (Aide au braquage): gently guides kart inward near road edges
       if (smartSteering && kart.distFromCenter > trackHalfW * 0.62 && kart.speed > 6 && !kart.fallen) {
-        const ahead = sampleTrackAtT(samples, nearest.t + 0.02);
+        const ahead = interpolateTrackSampleAtT(samples, nearest.t + 0.02);
         const safeHeading = Math.atan2(-(ahead.x - kart.x), -(ahead.z - kart.z));
         const edgeRatio = Math.min(1, (kart.distFromCenter - trackHalfW * 0.62) / (trackHalfW * 0.45));
         const steerDiff = normalizeAngleDiff(safeHeading - kart.heading);
@@ -975,8 +1034,8 @@ export function stepKartPhysics(
     !kart.fallen;
   kart.wheelieAngle = dampScalar(kart.wheelieAngle, wantsWheelie ? 0.31 : 0, wantsWheelie ? 8.5 : 11, dt);
 
-  // Visual pitch, roll, wheel spin & squash recovery (motos lean much deeper into turns!)
-  const leanMult = kart.category === 'moto' ? 2.6 : 1.0;
+  // Visual pitch, roll, wheel spin & squash recovery; motorcycles lean, but stay readable.
+  const leanMult = kart.category === 'moto' ? 1.8 : 1.0;
   const targetPitch = kart.grounded
     ? afterNear.sample.ty * Math.max(0, Math.min(1, kart.speed / 28)) * 0.7
     : Math.max(-0.4, Math.min(0.45, kart.vy * 0.035));
@@ -988,10 +1047,14 @@ export function stepKartPhysics(
   kart.wheelSpin += kart.speed * dt * 2.2;
   kart.squashY = dampScalar(kart.squashY, 1, 14, dt);
 
-  // Wrong-way detection
-  const forwardDot = fx * afterNear.sample.tx + fz * afterNear.sample.tz;
-  kart.wrongWay = kart.speed > 4 && forwardDot < -0.35;
-  events.wrongWay = kart.wrongWay;
+  // Require sustained reverse travel on the road; brief heading changes are not enough.
+  events.wrongWay = updateWrongWayState(
+    kart,
+    afterNear.sample,
+    raceTime,
+    dt,
+    afterNear.distXZ <= trackHalfW + 1
+  );
 
   // Checkpoint & Lap progression
   const q = Math.floor(afterNear.t * 4);
@@ -1087,8 +1150,8 @@ export function buildAiControlInput(
 
   const speedLookAhead = 0.018 + Math.max(0, Math.min(48, kart.speed)) * 0.00028;
   const lookAhead = Math.max(0.018, Math.min(0.035, speedLookAhead));
-  const targetSample = sampleTrackAtT(samples, near.t + lookAhead);
-  const farSample = sampleTrackAtT(samples, near.t + lookAhead * 2.25);
+  const targetSample = interpolateTrackSampleAtT(samples, near.t + lookAhead);
+  const farSample = interpolateTrackSampleAtT(samples, near.t + lookAhead * 2.25);
   const safeLane = circuit
     ? getSafeAiLateralTarget(circuit, targetSample.t, desiredLane, leaderLap)
     : desiredLane;
@@ -1335,7 +1398,8 @@ export function resolveKartCollisions(karts: KartPhysicsState[]): { a: number; b
       const invMassA = 1 / massA;
       const invMassB = 1 / massB;
       const invMassSum = invMassA + invMassB;
-      const correction = overlap * 0.82 + 0.015;
+      // Resolve the full overlap in one pass so touching karts do not retrigger impact VFX every frame.
+      const correction = overlap + 0.06;
       a.x -= nx * correction * (invMassA / invMassSum);
       a.z -= nz * correction * (invMassA / invMassSum);
       b.x += nx * correction * (invMassB / invMassSum);
@@ -1357,10 +1421,8 @@ export function resolveKartCollisions(karts: KartPhysicsState[]): { a: number; b
         setKartWorldVelocity(a, velocityA.x, velocityA.z);
         setKartWorldVelocity(b, velocityB.x, velocityB.z);
 
-        if (impulse > 14) {
-          if (a.invulnTimer <= 0) a.spinoutTimer = Math.max(a.spinoutTimer, 0.24);
-          if (b.invulnTimer <= 0) b.spinoutTimer = Math.max(b.spinoutTimer, 0.24);
-        }
+        // Ordinary kart-to-kart impacts exchange momentum but never yaw the vehicle
+        // into a spinout. Directional control must remain with the player after contact.
       }
 
       const strength = Math.max(
@@ -1383,16 +1445,45 @@ export function clampKartInsideGuardrail(
   circuit: CircuitDef
 ): boolean {
   if (kart.fallen || samples.length === 0) return false;
-  const near = findNearestTrackSample(samples, kart.x, kart.z, Math.floor(kart.trackT * samples.length));
-
+  let near = findNearestTrackSample(samples, kart.x, kart.z, Math.floor(kart.trackT * samples.length));
   const wallLimit = circuit.roadHalfWidth + GUARDRAIL_WALL_PAD;
-  if (near.distXZ <= wallLimit) return false;
+  const clamped = near.distXZ > wallLimit;
 
-  const sign = near.signedLateral >= 0 ? 1 : -1;
-  kart.x = near.sample.x + near.sample.rx * sign * wallLimit;
-  kart.z = near.sample.z + near.sample.rz * sign * wallLimit;
-  kart.lateralSpeed = -sign * Math.max(2.0, Math.abs(kart.lateralSpeed) * 0.4);
-  return true;
+  if (clamped) {
+    const sign = near.signedLateral >= 0 ? 1 : -1;
+    kart.x = near.sample.x + near.sample.rx * sign * wallLimit;
+    kart.z = near.sample.z + near.sample.rz * sign * wallLimit;
+    kart.lateralSpeed = -sign * Math.max(2.0, Math.abs(kart.lateralSpeed) * 0.4);
+    // Re-sample after positional correction; the old sample belonged to the pre-clamp point.
+    near = findNearestTrackSample(samples, kart.x, kart.z, near.index);
+  }
+
+  // Collision resolution can move a grounded kart after its vertical physics step.
+  // Refresh track-relative state and contact height immediately so the model cannot sink
+  // into a banked road or remain suspended over an off-road shoulder for an extra frame.
+  kart.trackT = near.t;
+  kart.distFromCenter = near.distXZ;
+  kart.onRoad = near.distXZ <= circuit.roadHalfWidth + 0.9;
+  kart.onIce = near.sample.isIce && kart.onRoad && kart.category !== 'hover';
+  kart.onMud = near.sample.isMud && kart.onRoad && kart.category !== 'hover';
+
+  if (
+    kart.grounded &&
+    kart.vehicleMode !== 'submerged' &&
+    kart.vehicleMode !== 'glide' &&
+    kart.vehicleMode !== 'cannon'
+  ) {
+    const edgeSide = near.signedLateral >= 0 ? 1 : -1;
+    const onRoadAfter = near.distXZ <= circuit.roadHalfWidth + 1.0;
+    const groundY = onRoadAfter
+      ? getTrackSurfaceHeight(near.sample, near.signedLateral, circuit.roadHalfWidth)
+      : getTrackSurfaceHeight(near.sample, edgeSide * circuit.roadHalfWidth, circuit.roadHalfWidth) +
+        sampleOffroadHeightOffset(near.distXZ, circuit.roadHalfWidth, near.sample, edgeSide, circuit.biome);
+    kart.y = groundY;
+    kart.vy = 0;
+  }
+
+  return clamped;
 }
 
 export function sortKartsByRank(karts: KartPhysicsState[]): KartPhysicsState[] {

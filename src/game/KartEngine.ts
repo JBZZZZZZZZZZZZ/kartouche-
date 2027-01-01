@@ -61,6 +61,7 @@ import {
   findNearestTrackSample,
   getTrackBankAngle,
   getTrackSurfaceHeight,
+  interpolateTrackSampleAtT,
   normalizeAngleDiff,
   sampleTrackAtT,
   type TrackSample,
@@ -949,7 +950,7 @@ export class KartEngine {
       // Put human players at the rear rows for an unobstructed chase camera & exciting overtakes
       const gridPos = isTT ? 0 : rosterCount - 1 - i;
       const row = Math.floor(gridPos / 2);
-      const colOffset = isTT ? 0 : gridPos % 2 === 0 ? -2.6 : 2.6;
+      const colOffset = isTT ? 0 : gridPos % 2 === 0 ? -3.2 : 3.2;
 
       const ks = createInitialKartState({
         id: i,
@@ -3534,7 +3535,7 @@ export class KartEngine {
       // Reuse it for visuals instead of scanning 77 track samples again per kart and render frame.
       const roadSample =
         !isBattle && this.samples.length > 0
-          ? sampleTrackAtT(this.samples, k.trackT)
+          ? interpolateTrackSampleAtT(this.samples, k.trackT)
           : undefined;
       const roadDx = roadSample ? k.x - roadSample.x : 0;
       const roadDz = roadSample ? k.z - roadSample.z : 0;
@@ -3591,7 +3592,7 @@ export class KartEngine {
       // 360-degree mid-air trick flip + subtle lateral corner roll & acceleration pitch
       const trickFlip = k.trickAnimTimer > 0 ? (1 - k.trickAnimTimer / 0.52) * Math.PI * 2 : 0;
       const boostSquat = k.boostTimer > 0 ? -0.055 : 0;
-      const extraCornerRoll = k.visualSteer * speedRatio * (rig.category === 'moto' ? 0.16 : 0.06);
+      const extraCornerRoll = k.visualSteer * speedRatio * (rig.category === 'moto' ? 0.10 : 0.06);
       rig.bodyTilt.rotation.x = k.pitch + k.wheelieAngle + boostSquat + trickFlip;
       rig.bodyTilt.rotation.z = k.roll + extraCornerRoll + k.antigravBank;
       const squishY = k.squishTimer > 0 ? 0.38 : 1.0;
@@ -3620,7 +3621,7 @@ export class KartEngine {
           rig.steeringPivot.rotation.z = k.visualSteer * 1.45;
         }
       }
-      rig.driverGroup.rotation.z = k.visualSteer * (rig.category === 'moto' ? 0.24 : 0.16) * (0.4 + speedRatio * 0.6);
+      rig.driverGroup.rotation.z = k.visualSteer * (rig.category === 'moto' ? 0.15 : 0.16) * (0.4 + speedRatio * 0.6);
       if (rig.armLeftPivot && rig.armRightPivot) {
         const armYaw = k.visualSteer * (rig.category === 'moto' || rig.category === 'quad' ? 0.34 : 0.18);
         rig.armLeftPivot.rotation.y = armYaw;
@@ -3726,9 +3727,13 @@ export class KartEngine {
     } else {
       // Dynamic low-angle Mario Kart 8 Deluxe chase camera!
       const isSplit = this.localKartIndices.length >= 2;
-      const back = (this.cameraMode === 'close' ? 7.8 : this.cameraMode === 'high' ? 14.0 : 10.6) + (isSplit ? 0.8 : 0);
-      const height = (this.cameraMode === 'close' ? 3.55 : this.cameraMode === 'high' ? 9.2 : 4.4) + (isSplit ? 0.55 : 0);
-      const boostExtra = k.boostTimer > 0 || k.starTimer > 0 || k.bulletTimer > 0 ? 1.6 : 0;
+      // Portrait phones need a closer chase camera: the same world-space distance
+      // makes the kart occupy too few pixels on a tall, narrow viewport.
+      const isPortrait = cam.aspect < 0.8;
+      const mobileScale = isPortrait ? 0.82 : 1;
+      const back = ((this.cameraMode === 'close' ? 7.8 : this.cameraMode === 'high' ? 14.0 : 10.6) + (isSplit ? 0.8 : 0)) * mobileScale;
+      const height = ((this.cameraMode === 'close' ? 3.55 : this.cameraMode === 'high' ? 9.2 : 4.4) + (isSplit ? 0.55 : 0)) * (isPortrait ? 0.9 : 1);
+      const boostExtra = k.bulletTimer > 0 || k.vehicleMode === 'cannon' ? 0.75 : k.boostTimer > 0 || k.starTimer > 0 ? 0.35 : 0;
       const camYaw = k.heading + (k.drifting ? k.driftDir * 0.15 : 0);
 
       _tmpCamPos.set(
@@ -3747,12 +3752,16 @@ export class KartEngine {
     pos.lerp(_tmpCamPos, damp);
     look.lerp(_tmpLook, 1 - Math.exp(-11.5 * dt));
 
-    const shake = trauma * trauma * 0.65;
-    cam.position.set(
-      pos.x + (Math.random() - 0.5) * shake,
-      pos.y + (Math.random() - 0.5) * shake,
-      pos.z
-    );
+    const shake = trauma * trauma * 0.42;
+    // Use smooth, deterministic camera motion instead of per-frame random jitter.
+    const shakeTime = this.raceTime;
+    const shakeX =
+      Math.sin(shakeTime * 31.7 + camIdx * 2.7) * shake * 0.42 +
+      Math.sin(shakeTime * 17.3 + camIdx * 1.1) * shake * 0.16;
+    const shakeY =
+      Math.sin(shakeTime * 27.1 + camIdx * 3.9) * shake * 0.36 +
+      Math.sin(shakeTime * 13.9 + camIdx * 0.8) * shake * 0.14;
+    cam.position.set(pos.x + shakeX, pos.y + shakeY, pos.z);
     const flipFaceToFace =
       !orbitFinish &&
       this.localKartIndices.length === 2 &&
@@ -3761,29 +3770,24 @@ export class KartEngine {
     cam.up.set(0, flipFaceToFace ? -1 : 1, 0);
     cam.lookAt(look);
 
-    // Subtle heroic Dutch tilt (caméra inclinée) during sharp drifts & high-speed cornering!
-    const targetRoll = orbitFinish
-      ? 0
-      : k.drifting
-      ? k.driftDir * 0.088
-      : k.steerAngle * Math.min(1, k.speed / 28) * 0.036;
-    const prevRoll = this.camRoll[camIdx] ?? 0;
-    const nextRoll = prevRoll + (targetRoll - prevRoll) * (1 - Math.exp(-7.5 * dt));
-    this.camRoll[camIdx] = nextRoll;
-    cam.rotation.z += flipFaceToFace ? -nextRoll : nextRoll;
+    // cam.up is the sole source of camera orientation; do not apply a second
+    // Euler rotation after lookAt(), which can twist the view as the camera moves.
 
     // Wide dynamic FOV surging dramatically on high speed, glide, boosts, Star Power, Cannon & Bullet Bill!
     const isWarp = k.bulletTimer > 0 || k.vehicleMode === 'cannon';
     const isSuper = k.boostTimer > 0 || k.starTimer > 0;
     const isGlide = k.vehicleMode === 'glide';
+    // Keep speed sensation without the extreme zoom-out that made the kart
+    // nearly disappear on mobile during boosts and high-speed sections.
+    const portraitFovOffset = cam.aspect < 0.8 ? -3 : 0;
     const targetFov = isWarp
-      ? 94
+      ? 79 + portraitFovOffset
       : isSuper
-      ? 86
+      ? 73 + portraitFovOffset
       : isGlide
-      ? 78 + Math.min(8, Math.max(0, k.speed - 30) * 0.25)
-      : 64 + Math.min(14, Math.max(0, k.speed) * 0.34);
-    const fovRate = isWarp || isSuper ? 10.5 : 7.5;
+      ? 68 + Math.min(5, Math.max(0, k.speed - 30) * 0.14) + portraitFovOffset
+      : 57 + Math.min(9, Math.max(0, k.speed) * 0.18) + portraitFovOffset;
+    const fovRate = isWarp || isSuper ? 8.0 : 6.5;
     const nextFov = cam.fov + (targetFov - cam.fov) * (1 - Math.exp(-fovRate * dt));
     if (Math.abs(nextFov - cam.fov) > 0.05) {
       cam.fov = nextFov;
