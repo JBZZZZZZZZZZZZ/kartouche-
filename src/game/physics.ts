@@ -3,6 +3,9 @@ import {
   computeCombinedStats,
   computeTrackHeading,
   findNearestTrackSample,
+  getCircuitDropZones,
+  getTrackSurfaceHeight,
+  isTInZone,
   normalizeAngleDiff,
   sampleTrackAtT,
   type TrackSample,
@@ -10,6 +13,7 @@ import {
 import {
   getSafeAiLateralTarget,
   isChunkActiveForSafeRecovery,
+  isSecretPathOpen,
   stepCannonFlight,
 } from './trackModules';
 import type {
@@ -159,41 +163,55 @@ export function rollWeightedItem(
   const r = Math.max(0, Math.min(0.9999, randomValue));
   if (battleVariant === 'bob-omb') return 'bob-omb';
   if (battleVariant) {
-    if (r < 0.2) return 'red-shell';
-    if (r < 0.36) return 'shell';
-    if (r < 0.5) return 'bob-omb';
-    if (r < 0.62) return 'banana';
-    if (r < 0.74) return 'ice-flower';
-    if (r < 0.84) return 'feather';
-    if (r < 0.92) return 'star';
-    return 'mushroom';
-  }
-  if (rank === 1) {
-    if (r < 0.34) return 'banana';
-    if (r < 0.58) return 'shell';
-    if (r < 0.72) return 'feather';
-    if (r < 0.84) return 'ice-flower';
-    if (r < 0.93) return 'bob-omb';
-    return 'mushroom';
-  }
-  if (rank <= 3) {
-    if (r < 0.22) return 'mushroom';
-    if (r < 0.4) return 'red-shell';
-    if (r < 0.54) return 'shell';
+    if (r < 0.18) return 'red-shell';
+    if (r < 0.34) return 'shell';
+    if (r < 0.46) return 'bob-omb';
+    if (r < 0.56) return 'banana';
     if (r < 0.66) return 'ice-flower';
-    if (r < 0.76) return 'banana';
-    if (r < 0.85) return 'bob-omb';
-    if (r < 0.93) return 'feather';
-    return 'kamek';
+    if (r < 0.76) return 'feather';
+    if (r < 0.84) return 'star';
+    if (r < 0.9) return 'mushroom';
+    if (r < 0.95) return 'shield';
+    return 'emp';
   }
-  if (r < 0.18) return 'mushroom';
-  if (r < 0.34) return 'mega-turbo';
-  if (r < 0.49) return 'star';
-  if (r < 0.63) return 'bullet-bill';
-  if (r < 0.75) return 'blue-shell';
-  if (r < 0.86) return 'red-shell';
-  if (r < 0.93) return 'kamek';
-  return 'bob-omb';
+
+  if (rank === 1) {
+    if (r < 0.28) return 'banana';
+    if (r < 0.5) return 'shell';
+    if (r < 0.62) return 'feather';
+    if (r < 0.74) return 'ice-flower';
+    if (r < 0.86) return 'shield';
+    if (r < 0.94) return 'magnet';
+    if (r < 0.98) return 'mushroom';
+    return 'bob-omb';
+  }
+
+  if (rank <= 3) {
+    if (r < 0.16) return 'mushroom';
+    if (r < 0.3) return 'red-shell';
+    if (r < 0.42) return 'shell';
+    if (r < 0.52) return 'ice-flower';
+    if (r < 0.61) return 'banana';
+    if (r < 0.69) return 'bob-omb';
+    if (r < 0.76) return 'feather';
+    if (r < 0.82) return 'kamek';
+    if (r < 0.88) return 'magnet';
+    if (r < 0.94) return 'shield';
+    return 'emp';
+  }
+
+  if (r < 0.13) return 'mushroom';
+  if (r < 0.24) return 'mega-turbo';
+  if (r < 0.36) return 'star';
+  if (r < 0.47) return 'bullet-bill';
+  if (r < 0.58) return 'blue-shell';
+  if (r < 0.68) return 'red-shell';
+  if (r < 0.76) return 'kamek';
+  if (r < 0.83) return 'bob-omb';
+  if (r < 0.89) return 'emp';
+  if (r < 0.94) return 'curse';
+  if (r < 0.97) return 'shield';
+  return 'magnet';
 }
 
 export function evaluateMedal(timeSec: number, circuit: CircuitDef, engineClass: EngineClass): MedalTier {
@@ -292,6 +310,7 @@ export function createInitialKartState(params: {
     shrinkTimer: 0,
     stallTimer: 0,
     trickAnimTimer: 0,
+    wheelieAngle: 0,
     slowMalusTimer: 0,
     smokeMalusTimer: 0,
     activeMalusLabel: null,
@@ -382,7 +401,9 @@ export function recoverKartToTrack(
     }
   }
   kart.x = safeSample.x + safeSample.rx * safeLat;
-  kart.y = safeSample.y + 1.8;
+  kart.y = (circuit
+    ? getTrackSurfaceHeight(safeSample, safeLat, circuit.roadHalfWidth)
+    : safeSample.y + 0.08) + 1.8;
   kart.z = safeSample.z + safeSample.rz * safeLat;
   kart.vy = 0;
   kart.heading = computeTrackHeading(safeSample);
@@ -402,6 +423,7 @@ export function recoverKartToTrack(
     kart.vehicleMode = 'standard';
   }
   kart.glidePitch = 0;
+  kart.wheelieAngle = 0;
   kart.fallen = false;
   kart.grounded = false;
   kart.recoverTimer = 0.75;
@@ -409,7 +431,9 @@ export function recoverKartToTrack(
   kart.obstacleCooldown = 0.25;
   kart.wrongWay = false;
   kart.lastSafeX = kart.x;
-  kart.lastSafeY = safeSample.y;
+  kart.lastSafeY = circuit
+    ? getTrackSurfaceHeight(safeSample, safeLat, circuit.roadHalfWidth)
+    : safeSample.y + 0.08;
   kart.lastSafeZ = kart.z;
   kart.lastSafeHeading = kart.heading;
   kart.lastSafeT = safeSample.t;
@@ -494,6 +518,7 @@ export function stepKartPhysics(
   // Locate nearest track segment
   const nearest = findNearestTrackSample(samples, kart.x, kart.z, sampleHintIdx);
   const trackHalfW = circuit.roadHalfWidth;
+  const trackGrip = Math.max(0.82, Math.min(1.12, circuit.gripMultiplier));
   kart.trackT = nearest.t;
   kart.distFromCenter = nearest.distXZ;
   kart.onRoad = nearest.distXZ <= trackHalfW + 0.9;
@@ -519,7 +544,7 @@ export function stepKartPhysics(
     kart.spinoutTimer = 0;
     kart.freezeTimer = 0;
     kart.slowMalusTimer = 0;
-    kart.y = dampScalar(kart.y, nearest.sample.y + 0.55, 14, dt);
+    kart.y = dampScalar(kart.y, getTrackSurfaceHeight(nearest.sample, nearest.signedLateral, trackHalfW) + 0.55, 14, dt);
     kart.grounded = true;
     kart.invulnTimer = Math.max(kart.invulnTimer, 0.25);
   } else {
@@ -538,21 +563,22 @@ export function stepKartPhysics(
     }
 
     // Record last safe spot whenever driving cleanly on asphalt
-    if (kart.onRoad && kart.grounded && kart.distFromCenter < trackHalfW - 1.2 && kart.y >= nearest.sample.y - 0.8) {
+    const nearestRoadY = getTrackSurfaceHeight(nearest.sample, nearest.signedLateral, trackHalfW);
+    if (kart.onRoad && kart.grounded && kart.distFromCenter < trackHalfW - 1.2 && kart.y >= nearestRoadY - 0.8) {
       kart.lastSafeX = kart.x;
-      kart.lastSafeY = nearest.sample.y;
+      kart.lastSafeY = nearestRoadY;
       kart.lastSafeZ = kart.z;
       kart.lastSafeHeading = kart.heading;
       kart.lastSafeT = nearest.t;
     }
 
     // Steering & Automatic Drift logic (smooth analog curve + forgiving auto corner drift)
-    kart.steerAngle = dampScalar(kart.steerAngle, steerInput, Math.abs(steerInput) > 0.05 ? 9.5 : 15.0, dt);
-    const baseHandle = computeHandlingFromStats(kart.stats);
+    kart.steerAngle = dampScalar(kart.steerAngle, steerInput, Math.abs(steerInput) > 0.05 ? 11.5 : 16.0, dt);
+    const baseHandle = computeHandlingFromStats(kart.stats) * trackGrip;
 
     if (kart.spinoutTimer <= 0 && kart.freezeTimer <= 0 && kart.stallTimer <= 0) {
       // Optional hop/trick jump on keyboard Space/Shift
-      if (input.driftJustPressed && kart.grounded && kart.speed > 10.0 && !kart.drifting && !kart.fallen) {
+      if (input.driftJustPressed && kart.category !== 'moto' && kart.grounded && kart.speed > 10.0 && !kart.drifting && !kart.fallen) {
         kart.vy = Math.max(kart.vy, 5.4);
         kart.grounded = false;
         kart.squashY = 1.15;
@@ -609,7 +635,7 @@ export function stepKartPhysics(
       } else {
         const speedFactor = Math.min(1, Math.abs(kart.speed) / 14);
         const revSign = kart.speed < -0.5 ? -1 : 1;
-        const gripTurn = kart.onIce ? 0.72 : kart.smokeMalusTimer > 0 ? 0.8 : 1.0;
+        const gripTurn = kart.onIce ? 0.66 : kart.smokeMalusTimer > 0 ? 0.8 : 1.0;
         kart.heading += kart.steerAngle * baseHandle * speedFactor * revSign * gripTurn * dt;
         kart.visualSteer = dampScalar(kart.visualSteer, kart.steerAngle * 0.44, 14, dt);
       }
@@ -639,7 +665,7 @@ export function stepKartPhysics(
       const accel = computeAccelerationFromStats(kart.stats, engineClass);
       const invincible = kart.starTimer > 0;
 
-      if (!invincible && !kart.onRoad && kart.boostTimer <= 0 && kart.grounded) {
+      if (!invincible && !kart.onRoad && !kart.secretBonusActive && kart.boostTimer <= 0 && kart.grounded) {
         const offroadStatBonus = (kart.stats.offroad - 5) * 0.048;
         const drag = Math.min(0.96, Math.max(0.45, circuit.offroadDrag + offroadStatBonus));
         topSpeed *= kart.category === 'hover' ? 0.96 : drag;
@@ -679,7 +705,16 @@ export function stepKartPhysics(
           ? 1
           : 0;
 
-      if (throttleMag > 0.05) {
+      if (input.brake) {
+        if (throttleMag > 0.05) {
+          // Holding both controls is a controlled stop, never an unintended reverse.
+          kart.speed = Math.max(0, kart.speed - accel * 2.15 * dt);
+        } else if (kart.speed > 1.0) {
+          kart.speed = Math.max(0, kart.speed - accel * 1.8 * dt);
+        } else {
+          kart.speed = Math.max(-13, kart.speed - accel * 0.68 * dt);
+        }
+      } else if (throttleMag > 0.05) {
         const effTopSpeed = topSpeed * (0.3 + 0.7 * throttleMag);
         const effAccel =
           (kart.boostTimer > 0 || invincible ? accel * 2.1 : kart.onIce ? accel * 0.78 : accel) *
@@ -688,12 +723,6 @@ export function stepKartPhysics(
           kart.speed = Math.min(effTopSpeed, kart.speed + effAccel * dt);
         } else {
           kart.speed = dampScalar(kart.speed, effTopSpeed, 3.2, dt);
-        }
-      } else if (input.brake) {
-        if (kart.speed > 1.0) {
-          kart.speed = Math.max(0, kart.speed - accel * 1.8 * dt);
-        } else {
-          kart.speed = Math.max(-13, kart.speed - accel * 0.68 * dt);
         }
       } else {
         // Smooth coasting inertia when releasing the joystick
@@ -709,8 +738,10 @@ export function stepKartPhysics(
   const fz = -Math.cos(kart.heading);
   const rx = -fz;
   const rz = fx;
-  const targetLat = kart.drifting ? -kart.driftDir * kart.speed * 0.1 : 0;
-  kart.lateralSpeed = dampScalar(kart.lateralSpeed, targetLat, kart.onIce ? 2.6 : 10.5, dt);
+  const driftSlip = 0.075 + (10 - kart.stats.handling) * 0.004;
+  const targetLat = kart.drifting ? -kart.driftDir * kart.speed * driftSlip : 0;
+  const lateralGripResponse = kart.onIce ? 2.6 : kart.onMud ? 7.2 : kart.drifting ? 8.0 : 12.5;
+  kart.lateralSpeed = dampScalar(kart.lateralSpeed, targetLat, lateralGripResponse * (kart.onIce ? 1 : trackGrip), dt);
 
   kart.x += (fx * kart.speed + rx * kart.lateralSpeed) * dt;
   kart.z += (fz * kart.speed + rz * kart.lateralSpeed) * dt;
@@ -718,13 +749,16 @@ export function stepKartPhysics(
   // Guardrail Containment (single source of truth shared with sceneBuilder.ts)
   // Visual guardrail center sits at trackHalfW + OFFROAD_RAIL_OFFSET (9.2m wide off-road shoulder!).
   // Wide vehicles (buggy/quad/bolide) have wheel outer edges ~1.55m from kart center, so clamp at +7.4m!
-  const afterNear = findNearestTrackSample(samples, kart.x, kart.z, nearest.index);
+  let afterNear = findNearestTrackSample(samples, kart.x, kart.z, nearest.index);
   const wallLimit = trackHalfW + GUARDRAIL_WALL_PAD;
 
-  if (afterNear.distXZ > wallLimit) {
+  const insideDropZone = isTInZone(afterNear.t, getCircuitDropZones(circuit));
+  if (afterNear.distXZ > wallLimit && !insideDropZone) {
     const sign = afterNear.signedLateral >= 0 ? 1 : -1;
     kart.x = afterNear.sample.x + afterNear.sample.rx * sign * wallLimit;
     kart.z = afterNear.sample.z + afterNear.sample.rz * sign * wallLimit;
+    // Grounding must use the post-collision position, not the pre-clamp lateral offset.
+    afterNear = findNearestTrackSample(samples, kart.x, kart.z, afterNear.index);
     // Slide cleanly along guardrail tangent with a soft inward bounce so karts never stick or clip
     const tangentHeading = computeTrackHeading(afterNear.sample);
     const diff = normalizeAngleDiff(tangentHeading - kart.heading);
@@ -762,14 +796,25 @@ export function stepKartPhysics(
 
   // Vertical elevation, off-road dunes/bumps, jumps, falling & auto-recovery
   const onRoadAfter = afterNear.distXZ <= trackHalfW + 1.0;
+  const onDropZone = isTInZone(afterNear.t, getCircuitDropZones(circuit));
+  const edgeSide = afterNear.signedLateral >= 0 ? 1 : -1;
+  const roadSurfaceY = getTrackSurfaceHeight(afterNear.sample, afterNear.signedLateral, trackHalfW);
+  const roadEdgeY = getTrackSurfaceHeight(afterNear.sample, edgeSide * trackHalfW, trackHalfW);
+  // A kart that reaches the bridge break below the actual banked deck falls instead of snapping to road.
+  if (onDropZone && !kart.fallen && kart.y <= roadSurfaceY + 0.65) {
+    kart.fallen = true;
+    kart.grounded = false;
+    kart.vy = Math.min(0, kart.vy);
+    events.fellOffTrack = true;
+  }
   const offroadBump = onRoadAfter
     ? 0
-    : sampleOffroadHeightOffset(afterNear.distXZ, trackHalfW, afterNear.sample, afterNear.signedLateral >= 0 ? 1 : -1, circuit.biome);
-  const groundY = kart.fallen
-    ? -8.0 // falls down the cliff/water/lava until auto-recovery threshold triggers!
+    : sampleOffroadHeightOffset(afterNear.distXZ, trackHalfW, afterNear.sample, edgeSide, circuit.biome);
+  const groundY = kart.fallen || onDropZone
+    ? -8.0 // open bridge deck: fall below the track and let the recovery system take over
     : onRoadAfter
-    ? afterNear.sample.y
-    : afterNear.sample.y + offroadBump;
+    ? roadSurfaceY
+    : roadEdgeY + offroadBump;
 
   // Jump ramp detection
   if (kart.grounded && kart.speed > 14 && !kart.fallen) {
@@ -779,6 +824,16 @@ export function stepKartPhysics(
         kart.vy = 11.2 + Math.min(5.5, kart.speed * 0.12);
         kart.grounded = false;
         kart.trickDoneInAir = false;
+        // Motorcycle launch from a proper ramp automatically chains a 360° stunt and a trick boost.
+        if (kart.category === 'moto') {
+          kart.trickDoneInAir = true;
+          kart.trickAnimTimer = 0.52;
+          kart.boostTimer = Math.max(kart.boostTimer, 1.05);
+          kart.boostStrength = Math.max(kart.boostStrength, 11.8);
+          events.trick = true;
+          events.boosted = true;
+          events.boostTier = 1;
+        }
         kart.lastPadHitTime = raceTime;
         events.jumped = true;
       }
@@ -802,7 +857,7 @@ export function stepKartPhysics(
         kart.speed = Math.max(24, kart.speed - climbFactor * 4.0 * dt);
       }
       // Enforce glide altitude cap relative to road deck
-      const maxAlt = afterNear.sample.y + (kart.glideAltCap || 24);
+      const maxAlt = roadSurfaceY + (kart.glideAltCap || 24);
       if (kart.y > maxAlt) {
         kart.y = maxAlt;
         kart.vy = Math.min(kart.vy, -1.0);
@@ -836,7 +891,10 @@ export function stepKartPhysics(
       }
     }
   } else {
-    kart.y = dampScalar(kart.y, groundY, kart.vehicleMode === 'submerged' ? 14 : 22, dt);
+    // Grounded vehicles follow the exact banked surface; a damped target lag lets the chassis sink into rises.
+    kart.y = kart.vehicleMode === 'submerged'
+      ? dampScalar(kart.y, groundY, 14, dt)
+      : groundY;
     kart.vy = 0;
     if (kart.vehicleMode === 'glide') {
       kart.vehicleMode = 'standard';
@@ -845,7 +903,7 @@ export function stepKartPhysics(
   }
 
   // Safety auto-recovery if kart drops too far below track or wanders way off bounds
-  if (kart.y < afterNear.sample.y - 5.5 || afterNear.distXZ > trackHalfW + 18) {
+  if (kart.y < groundY - 5.5 || afterNear.distXZ > trackHalfW + 18) {
     recoverKartToTrack(kart, samples, circuit, Math.max(1, kart.lap));
     events.recovered = true;
   }
@@ -860,7 +918,8 @@ export function stepKartPhysics(
     const dx = kart.x - ox;
     const dz = kart.z - oz;
     const d = Math.hypot(dx, dz);
-    if (d < minSep && Math.abs(kart.y - os.y) < 2.2) {
+    const obstacleDeckY = getTrackSurfaceHeight(os, obs.lateralOffset, trackHalfW);
+    if (d < minSep && Math.abs(kart.y - obstacleDeckY) < 2.2) {
       if (kart.shieldTimer > 0 || kart.starTimer > 0) {
         // Shield or Star plows right through!
         continue;
@@ -905,6 +964,17 @@ export function stepKartPhysics(
     }
   }
 
+  // A steady throttle + held drift/hop button lifts the front wheel of motorcycles.
+  const wantsWheelie =
+    kart.category === 'moto' &&
+    kart.grounded &&
+    input.drift &&
+    (input.throttle || (input.throttleAnalog ?? 0) > 0.2) &&
+    Math.abs(steerInput) < 0.28 &&
+    kart.speed > 11 &&
+    !kart.fallen;
+  kart.wheelieAngle = dampScalar(kart.wheelieAngle, wantsWheelie ? 0.31 : 0, wantsWheelie ? 8.5 : 11, dt);
+
   // Visual pitch, roll, wheel spin & squash recovery (motos lean much deeper into turns!)
   const leanMult = kart.category === 'moto' ? 2.6 : 1.0;
   const targetPitch = kart.grounded
@@ -912,7 +982,7 @@ export function stepKartPhysics(
     : Math.max(-0.4, Math.min(0.45, kart.vy * 0.035));
   const targetRoll = kart.drifting
     ? kart.driftDir * 0.14 * leanMult
-    : steerInput * Math.min(1, kart.speed / 28) * 0.09 * leanMult + afterNear.sample.bank * 0.65;
+    : steerInput * Math.min(1, kart.speed / 28) * 0.09 * leanMult;
   kart.pitch = dampScalar(kart.pitch, targetPitch, 10, dt);
   kart.roll = dampScalar(kart.roll, targetRoll, 10, dt);
   kart.wheelSpin += kart.speed * dt * 2.2;
@@ -961,7 +1031,8 @@ export function sampleOffroadHeightOffset(
   const wave =
     Math.sin(sample.t * Math.PI * 2 * 18 + side * 1.4) * 0.55 +
     Math.sin(sample.t * Math.PI * 2 * 37 - side * 2.1 + tOut * 2.8) * 0.45;
-  return -0.14 + Math.max(-0.22, wave * amp * envelope);
+  // Start at exactly road-edge height, then ease into the berm instead of a sudden 14cm drop.
+  return -0.14 * Math.sin(tOut * Math.PI * 0.5) + Math.max(-0.22, wave * amp * envelope);
 }
 
 export function buildAiControlInput(
@@ -980,7 +1051,6 @@ export function buildAiControlInput(
     kart.laneOffset = (Math.random() - 0.5) * 6.8;
   }
 
-  // If currently executing an anti-stuck reverse/unwedge maneuver, back out & turn inward cleanly
   if (kart.aiRecoverTimer > 0) {
     kart.aiRecoverTimer = Math.max(0, kart.aiRecoverTimer - dt);
     const steerInward = kart.aiRecoverSide >= 0 ? 1 : -1;
@@ -998,29 +1068,63 @@ export function buildAiControlInput(
   }
 
   const near = findNearestTrackSample(samples, kart.x, kart.z, Math.floor(kart.trackT * samples.length));
-  const roadHalfGuess = 11.8;
-  const offCenterRatio = near.distXZ / roadHalfGuess;
+  const roadHalfWidth = circuit?.roadHalfWidth ?? 11.8;
+  const offCenterRatio = near.distXZ / roadHalfWidth;
+  const rawLane = offCenterRatio > 0.68 ? 0 : Math.max(-5.8, Math.min(5.8, kart.laneOffset));
 
-  // Strongly pull target lane back to asphalt centerline whenever pushed wide or hugging rails
-  // Also route safely around any collapsed trackChunk!
-  const rawSafeLane = offCenterRatio > 0.68 ? 0 : Math.max(-5.8, Math.min(5.8, kart.laneOffset));
-  const lookAhead = offCenterRatio > 0.72 ? 0.018 : kart.personality === 'line' ? 0.03 : 0.025;
+  // Shortcuts are deliberate route choices: the AI only commits when their entry condition is met.
+  const hasBoost = kart.boostTimer > 0 || kart.starTimer > 0 || kart.bulletTimer > 0 || kart.secretBonusActive;
+  let desiredLane = rawLane;
+  const shortcut = circuit?.modules?.secretPaths?.find((sp) => {
+    const distanceToEntry = ((sp.startT - near.t) % 1 + 1) % 1;
+    const currentlyOnPath = near.t >= sp.startT && near.t <= sp.endT;
+    return isSecretPathOpen(sp, leaderLap, hasBoost) && (currentlyOnPath || distanceToEntry < 0.052);
+  });
+  if (shortcut) {
+    const sideSign = shortcut.side === 'left' ? -1 : 1;
+    desiredLane = sideSign * (roadHalfWidth + shortcut.width * 0.46);
+  }
+
+  const speedLookAhead = 0.018 + Math.max(0, Math.min(48, kart.speed)) * 0.00028;
+  const lookAhead = Math.max(0.018, Math.min(0.035, speedLookAhead));
   const targetSample = sampleTrackAtT(samples, near.t + lookAhead);
-  const farSample = sampleTrackAtT(samples, near.t + 0.055);
+  const farSample = sampleTrackAtT(samples, near.t + lookAhead * 2.25);
   const safeLane = circuit
-    ? getSafeAiLateralTarget(circuit, targetSample.t, rawSafeLane, leaderLap)
-    : rawSafeLane;
+    ? getSafeAiLateralTarget(circuit, targetSample.t, desiredLane, leaderLap)
+    : desiredLane;
 
   const tx = targetSample.x + targetSample.rx * safeLane;
   const tz = targetSample.z + targetSample.rz * safeLane;
   const desiredHeading = Math.atan2(-(tx - kart.x), -(tz - kart.z));
   const diff = normalizeAngleDiff(desiredHeading - kart.heading);
 
-  const sharpCorner =
-    Math.abs(normalizeAngleDiff(computeTrackHeading(farSample) - computeTrackHeading(targetSample))) > 0.42;
+  const cornerAngle = Math.abs(
+    normalizeAngleDiff(computeTrackHeading(farSample) - computeTrackHeading(targetSample))
+  );
+  const cornerDemand = Math.max(0, Math.min(1, (cornerAngle - 0.16) / 0.68));
+  const baseTopSpeed = computeBaseTopSpeedFromStats(kart.stats, engineClass, kart.coins);
+  // Corner braking is based on vehicle capability only; catch-up pacing belongs to throttle.
+  const cornerSpeedLimit = baseTopSpeed * (1 - cornerDemand * 0.24);
+  const brake = cornerDemand > 0.24 && kart.speed > cornerSpeedLimit + 1.4;
+  const throttle =
+    !brake &&
+    (rubberBandOffset > -0.25 || kart.speed < 29 * cls.aiSkill);
+
+  const driftThreshold =
+    kart.personality === 'drift'
+      ? 0.24
+      : kart.personality === 'aggressive'
+      ? 0.38
+      : kart.personality === 'turbo'
+      ? 0.34
+      : kart.personality === 'opportunist'
+      ? 0.5
+      : 0.58;
+  const driftMinSpeed = kart.personality === 'drift' ? 18 : 22;
   const shouldDrift =
-    kart.personality === 'drift' && sharpCorner && kart.speed > 21 && offCenterRatio < 0.72;
-  const throttle = rubberBandOffset > -0.25 || kart.speed < 29 * cls.aiSkill;
+    cornerDemand > driftThreshold &&
+    kart.speed > driftMinSpeed &&
+    offCenterRatio < 0.9;
 
   let itemJustPressed = false;
   if (kart.item && kart.itemRouletteTimer <= 0) {
@@ -1031,11 +1135,12 @@ export function buildAiControlInput(
     }
   }
 
-  const steerAnalog = Math.max(-1, Math.min(1, diff * (offCenterRatio > 0.72 ? 2.8 : 2.1)));
+  const steeringGain = offCenterRatio > 0.72 ? 2.8 : 2.1;
+  const steerAnalog = Math.max(-1, Math.min(1, diff * steeringGain));
 
   return {
     throttle,
-    brake: false,
+    brake,
     left: diff > 0.055,
     right: diff < -0.055,
     steerAnalog,
@@ -1048,12 +1153,10 @@ export function buildAiControlInput(
 
 /**
  * Kart-to-kart collision resolver:
- * - Bullet Bill (fusée) never slows or shifts off course; it launches and spins out every
- *   non-rocket kart in its path (including shielded or recovering rivals).
- * - Invincible Star/Shield karts never budge or slow down when knocking a rival aside.
- * - Normal kart bumps never slow either kart down: when weights differ, the heavier kart
- *   stays completely locked on its line while the lighter kart swerves sideways according
- *   to the weight difference.
+ * - Bullet Bill stays on its line and blasts rivals out of the way.
+ * - Star/Shield collisions remain dominant and deterministic.
+ * - Ordinary contact uses a soft normal impulse and inverse-mass positional separation,
+ *   so heavier vehicles are more stable without becoming immovable walls.
  */
 function applyLateralSwerve(
   kart: KartPhysicsState,
@@ -1096,6 +1199,26 @@ function launchByBulletBill(rocket: KartPhysicsState, victim: KartPhysicsState, 
     victim.hitsTakenCount += 1;
     rocket.itemsHitCount += 1;
   }
+}
+
+function getKartWorldVelocity(kart: KartPhysicsState): { x: number; z: number } {
+  const forwardX = -Math.sin(kart.heading);
+  const forwardZ = -Math.cos(kart.heading);
+  const rightX = Math.cos(kart.heading);
+  const rightZ = -Math.sin(kart.heading);
+  return {
+    x: forwardX * kart.speed + rightX * kart.lateralSpeed,
+    z: forwardZ * kart.speed + rightZ * kart.lateralSpeed,
+  };
+}
+
+function setKartWorldVelocity(kart: KartPhysicsState, x: number, z: number): void {
+  const forwardX = -Math.sin(kart.heading);
+  const forwardZ = -Math.cos(kart.heading);
+  const rightX = Math.cos(kart.heading);
+  const rightZ = -Math.sin(kart.heading);
+  kart.speed = x * forwardX + z * forwardZ;
+  kart.lateralSpeed = x * rightX + z * rightZ;
 }
 
 export function resolveKartCollisions(karts: KartPhysicsState[]): { a: number; b: number; strength: number }[] {
@@ -1149,7 +1272,7 @@ export function resolveKartCollisions(karts: KartPhysicsState[]): { a: number; b
 
       const overlap = minDist - dist;
       const speedDiff = Math.abs(a.speed - b.speed) + 4;
-      const strength = Math.min(1, speedDiff / 24);
+      const collisionBaseStrength = Math.min(1, speedDiff / 24);
 
       const aInvinc = a.shieldTimer > 0 || a.starTimer > 0;
       const bInvinc = b.shieldTimer > 0 || b.starTimer > 0;
@@ -1165,7 +1288,7 @@ export function resolveKartCollisions(karts: KartPhysicsState[]): { a: number; b
           b.hitsTakenCount += 1;
           a.itemsHitCount += 1;
         }
-        hits.push({ a: i, b: j, strength: Math.max(strength, 0.7) });
+        hits.push({ a: i, b: j, strength: Math.max(collisionBaseStrength, 0.7) });
         continue;
       }
       if (bInvinc && !aInvinc) {
@@ -1178,7 +1301,7 @@ export function resolveKartCollisions(karts: KartPhysicsState[]): { a: number; b
           a.hitsTakenCount += 1;
           b.itemsHitCount += 1;
         }
-        hits.push({ a: i, b: j, strength: Math.max(strength, 0.7) });
+        hits.push({ a: i, b: j, strength: Math.max(collisionBaseStrength, 0.7) });
         continue;
       }
 
@@ -1201,37 +1324,49 @@ export function resolveKartCollisions(karts: KartPhysicsState[]): { a: number; b
         b.z += nz * halfSep;
         applyLateralSwerve(a, -nx, -nz, 3.2);
         applyLateralSwerve(b, nx, nz, 3.2);
-        hits.push({ a: i, b: j, strength: Math.max(strength, 0.55) });
+        hits.push({ a: i, b: j, strength: Math.max(collisionBaseStrength, 0.55) });
         continue;
       }
 
-      // Normal kart-to-kart push: zero speed loss for both!
-      // Heavier kart never moves; lighter kart takes 100% separation + sideways swerve scaled by weight diff.
+      // Resolve ordinary contact like a soft, mass-weighted collision.
+      // Both karts share the positional correction; the lighter vehicle receives the larger share.
       const massA = Math.max(1, a.stats.weight);
       const massB = Math.max(1, b.stats.weight);
-      const massDiff = Math.abs(massA - massB);
-      const weightRatio = Math.min(1, massDiff / 7);
+      const invMassA = 1 / massA;
+      const invMassB = 1 / massB;
+      const invMassSum = invMassA + invMassB;
+      const correction = overlap * 0.82 + 0.015;
+      a.x -= nx * correction * (invMassA / invMassSum);
+      a.z -= nz * correction * (invMassA / invMassSum);
+      b.x += nx * correction * (invMassB / invMassSum);
+      b.z += nz * correction * (invMassB / invMassSum);
 
-      if (massA > massB) {
-        const sep = overlap * 1.12 + weightRatio * 0.45;
-        b.x += nx * sep;
-        b.z += nz * sep;
-        applyLateralSwerve(b, nx, nz, 3.5 + weightRatio * 14.5);
-      } else if (massB > massA) {
-        const sep = overlap * 1.12 + weightRatio * 0.45;
-        a.x -= nx * sep;
-        a.z -= nz * sep;
-        applyLateralSwerve(a, -nx, -nz, 3.5 + weightRatio * 14.5);
-      } else {
-        const halfSep = overlap * 0.56;
-        a.x -= nx * halfSep;
-        a.z -= nz * halfSep;
-        b.x += nx * halfSep;
-        b.z += nz * halfSep;
-        applyLateralSwerve(a, -nx, -nz, 2.8);
-        applyLateralSwerve(b, nx, nz, 2.8);
+      // Only remove velocity when the karts are actually closing into one another.
+      // This avoids the old artificial shove when they are merely travelling side by side.
+      const velocityA = getKartWorldVelocity(a);
+      const velocityB = getKartWorldVelocity(b);
+      const relativeNormalSpeed =
+        (velocityB.x - velocityA.x) * nx + (velocityB.z - velocityA.z) * nz;
+      let impulse = 0;
+      if (relativeNormalSpeed < -0.35) {
+        impulse = Math.min(22, (-(1 + 0.18) * relativeNormalSpeed) / invMassSum);
+        velocityA.x -= nx * impulse * invMassA;
+        velocityA.z -= nz * impulse * invMassA;
+        velocityB.x += nx * impulse * invMassB;
+        velocityB.z += nz * impulse * invMassB;
+        setKartWorldVelocity(a, velocityA.x, velocityA.z);
+        setKartWorldVelocity(b, velocityB.x, velocityB.z);
+
+        if (impulse > 14) {
+          if (a.invulnTimer <= 0) a.spinoutTimer = Math.max(a.spinoutTimer, 0.24);
+          if (b.invulnTimer <= 0) b.spinoutTimer = Math.max(b.spinoutTimer, 0.24);
+        }
       }
 
+      const strength = Math.max(
+        0.25,
+        Math.min(1, Math.max((overlap / minDist) * 0.55, impulse / 23))
+      );
       hits.push({ a: i, b: j, strength });
     }
   }

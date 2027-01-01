@@ -59,6 +59,8 @@ import {
   computeMinimapPoints,
   computeTrackHeading,
   findNearestTrackSample,
+  getTrackBankAngle,
+  getTrackSurfaceHeight,
   normalizeAngleDiff,
   sampleTrackAtT,
   type TrackSample,
@@ -167,6 +169,11 @@ export interface EngineCallbacks {
 
 const MAX_PARTICLES = 260;
 const MAX_DUST_PARTICLES = 180;
+// Software-rendered WebGL is intentionally capped at ~30fps; hardware rendering is capped at 60fps
+// so 90/120/144Hz displays do not render duplicate frames between 60Hz simulation steps.
+const SOFTWARE_GL_FRAME_DELAY_MS = 33;
+const TARGET_RENDER_INTERVAL_MS = 1000 / 60;
+const SOFTWARE_GL_SYNC_POLL_MS = 4;
 const _dummy = new THREE.Object3D();
 const _tmpCamPos = new THREE.Vector3();
 const _tmpLook = new THREE.Vector3();
@@ -368,6 +375,7 @@ export class KartEngine {
 
   private isCoarsePointer = false;
   private accumulator = 0;
+  private trackModuleVisualAccumulator = 0;
   private lastHudKey = '';
   private frameId = 0;
   private frameCount = 0;
@@ -375,6 +383,7 @@ export class KartEngine {
   private dustColDirty = false;
   private localSlotsSet = new Set<number>();
   private lastFrameMs = 0;
+  private nextRenderAtMs = 0;
   private disposed = false;
   private resizeObserver: ResizeObserver;
 
@@ -421,17 +430,20 @@ export class KartEngine {
     this.smartSteering = Boolean(initialCareer.smartSteering);
 
     this.isCoarsePointer = this.isTouchDeviceHint();
+    const reducedQuality = this.isSoftwareGl || this.isCoarsePointer;
     this.renderer = new THREE.WebGLRenderer({
-      antialias: !this.isSoftwareGl && !this.isCoarsePointer,
+      antialias: !reducedQuality,
       powerPreference: 'high-performance',
     });
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.06;
-    const maxDpr = this.isSoftwareGl ? 1 : this.isCoarsePointer ? 1.5 : 2;
+    // Rendering cost grows with the square of DPR: keep retina displays from multiplying fill-rate.
+    const maxDpr = this.isSoftwareGl ? 1 : this.isCoarsePointer ? 1.25 : 1.5;
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, maxDpr));
-    this.renderer.shadowMap.enabled = !this.isSoftwareGl;
-    this.renderer.shadowMap.type = this.isCoarsePointer ? THREE.PCFShadowMap : THREE.PCFSoftShadowMap;
+    // Dynamic shadows are expensive on phones and software renderers; keep them for desktop GPUs.
+    this.renderer.shadowMap.enabled = !reducedQuality;
+    this.renderer.shadowMap.type = THREE.PCFShadowMap;
     this.renderer.setSize(container.clientWidth || 1280, container.clientHeight || 720);
     container.appendChild(this.renderer.domElement);
 
@@ -741,7 +753,9 @@ export class KartEngine {
         boostPads: arena.boostPads,
       };
     } else {
-      this.sceneAssets = buildCircuitScene(this.scene, this.renderer, this.circuit, this.samples, this.isSoftwareGl);
+      const reducedQuality = this.isSoftwareGl || this.isCoarsePointer;
+      const shadowMapResolution = reducedQuality ? 512 : 1024;
+      this.sceneAssets = buildCircuitScene(this.scene, this.renderer, this.circuit, this.samples, reducedQuality, shadowMapResolution);
       this.modulesVisualRig = buildTrackModulesVisuals(this.circuit, this.samples);
       if (this.modulesVisualRig) {
         this.scene.add(this.modulesVisualRig.group);
@@ -985,7 +999,11 @@ export class KartEngine {
         rig.nameTag = tag;
       }
       rig.root.position.set(ks.x, ks.y, ks.z);
-      rig.root.rotation.y = ks.heading;
+      const spawnNear = !isBattle ? findNearestTrackSample(this.samples, ks.x, ks.z) : undefined;
+      const spawnBank = spawnNear && spawnNear.distXZ <= this.circuit.roadHalfWidth + 0.9
+        ? getTrackBankAngle(spawnNear.sample)
+        : 0;
+      rig.root.rotation.set(0, ks.heading, spawnBank, 'YXZ');
       this.scene.add(rig.root);
 
       this.karts.push(ks);
@@ -2009,7 +2027,7 @@ export class KartEngine {
     if (this.isSoftwareGl) {
       const gl = this.renderer.getContext() as WebGL2RenderingContext;
       if (!gl || typeof gl.fenceSync !== 'function') {
-        this.frameId = window.setTimeout(this.tick, 80);
+        this.frameId = window.setTimeout(this.tick, SOFTWARE_GL_FRAME_DELAY_MS);
         return;
       }
       const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
@@ -2018,13 +2036,13 @@ export class KartEngine {
         if (this.disposed) return;
         const state = sync && gl.getSyncParameter(sync, gl.SYNC_STATUS);
         if (state === gl.UNSIGNALED) {
-          this.frameId = window.setTimeout(poll, 5);
+          this.frameId = window.setTimeout(poll, SOFTWARE_GL_SYNC_POLL_MS);
         } else {
           if (sync) gl.deleteSync(sync);
-          this.frameId = window.setTimeout(this.tick, 80);
+          this.frameId = window.setTimeout(this.tick, SOFTWARE_GL_FRAME_DELAY_MS);
         }
       };
-      this.frameId = window.setTimeout(poll, 5);
+      this.frameId = window.setTimeout(poll, SOFTWARE_GL_SYNC_POLL_MS);
     } else {
       this.frameId = requestAnimationFrame(this.tick);
     }
@@ -2033,6 +2051,22 @@ export class KartEngine {
   private tick = (): void => {
     if (this.disposed) return;
     const now = performance.now();
+
+    // The simulation already runs at a fixed 60Hz. Avoid doing a full visual update/render
+    // on every refresh of high-refresh-rate displays; preserve cadence with a deadline accumulator.
+    if (!this.isSoftwareGl) {
+      if (this.nextRenderAtMs === 0 || now - this.nextRenderAtMs > 200) {
+        this.nextRenderAtMs = now;
+      }
+      if (now + 0.5 < this.nextRenderAtMs) {
+        this.scheduleNextTick();
+        return;
+      }
+      do {
+        this.nextRenderAtMs += TARGET_RENDER_INTERVAL_MS;
+      } while (this.nextRenderAtMs <= now);
+    }
+
     const rawDt = (now - this.lastFrameMs) / 1000;
     this.lastFrameMs = now;
     const clampedDt = Math.min(0.05, Math.max(0.004, rawDt));
@@ -2074,8 +2108,13 @@ export class KartEngine {
         fp.obj.rotation.y += clampedDt * fp.spin;
       }
     }
-    // Cadence non-critical distant decorative animations to ~30Hz to halve GPU buffer uploads
+    // Cadence non-critical distant decoration and module animations to ~30Hz.
     const updateDecorFrame = (this.frameCount & 1) === 0;
+    this.trackModuleVisualAccumulator += clampedDt;
+    const updateTrackModuleVisualsFrame = this.trackModuleVisualAccumulator >= 1 / 30;
+    if (updateTrackModuleVisualsFrame) {
+      this.trackModuleVisualAccumulator %= 1 / 30;
+    }
     if (updateDecorFrame && this.sceneAssets.flagState) {
       const fs = this.sceneAssets.flagState;
       const tWave = now * 0.0048;
@@ -2149,7 +2188,7 @@ export class KartEngine {
         this.animatePickups(clampedDt, now);
         this.updateShockwaves(clampedDt);
         this.updateParticles(clampedDt);
-        if (!isBattle && this.countdownTimer <= 0 && this.hitstopTimer <= 0) {
+        if (updateTrackModuleVisualsFrame && !isBattle && this.countdownTimer <= 0 && this.hitstopTimer <= 0) {
           const leaderLapVis = this.karts.reduce((m, r) => Math.max(m, r.lap), 1);
           updateTrackModulesVisuals(this.modulesVisualRig, this.circuit, this.samples, this.elapsedTrackTime, leaderLapVis);
         }
@@ -2427,6 +2466,9 @@ export class KartEngine {
         k.drifting = rp.drifting;
         k.driftTier = rp.driftTier;
         k.boostTimer = rp.boosting ? Math.max(k.boostTimer, 0.15) : Math.max(0, k.boostTimer - dt);
+        k.wheelieAngle = typeof rp.wheelieAngle === 'number' ? rp.wheelieAngle : k.wheelieAngle * Math.max(0, 1 - dt * 8);
+        k.trickAnimTimer = typeof rp.trickAnimTimer === 'number' ? rp.trickAnimTimer : Math.max(0, k.trickAnimTimer - dt * 2.5);
+        if (typeof rp.fallen === 'boolean') k.fallen = rp.fallen;
         k.starTimer = rp.starActive ? Math.max(k.starTimer, 0.2) : Math.max(0, k.starTimer - dt);
         k.bulletTimer = rp.bulletActive ? Math.max(k.bulletTimer, 0.2) : Math.max(0, k.bulletTimer - dt);
         k.freezeTimer = rp.frozen ? Math.max(k.freezeTimer, 0.2) : Math.max(0, k.freezeTimer - dt);
@@ -2843,6 +2885,9 @@ export class KartEngine {
           drifting: lk.drifting,
           driftTier: lk.driftTier,
           boosting: lk.boostTimer > 0,
+          wheelieAngle: Number(lk.wheelieAngle.toFixed(3)),
+          trickAnimTimer: Number(lk.trickAnimTimer.toFixed(3)),
+          fallen: lk.fallen,
           lap: lk.lap,
           coins: lk.coins,
           battleBalloons: lk.battleBalloons,
@@ -2915,7 +2960,11 @@ export class KartEngine {
           }
         }
         this.ghostRig.root.position.set(g.x, g.y, g.z);
-        this.ghostRig.root.rotation.y = g.heading;
+        const ghostNear = findNearestTrackSample(this.samples, g.x, g.z);
+        const ghostBank = ghostNear.distXZ <= this.circuit.roadHalfWidth + 0.9
+          ? getTrackBankAngle(ghostNear.sample)
+          : 0;
+        this.ghostRig.root.rotation.set(0, g.heading, ghostBank, 'YXZ');
       }
     }
 
@@ -3140,13 +3189,13 @@ export class KartEngine {
             const nz = -near.sample.rz * sign;
             const dot = vx * nx + vz * nz;
             sh.heading = Math.atan2(-(vx - 2 * dot * nx), -(vz - 2 * dot * nz));
-            this.burstParticles(sh.x, near.sample.y + 0.7, sh.z, sh.kind === 'ice-orb' ? '#67e8f9' : '#4ade80', 8, 5);
+            this.burstParticles(sh.x, getTrackSurfaceHeight(near.sample, near.signedLateral, this.circuit.roadHalfWidth) + 0.62, sh.z, sh.kind === 'ice-orb' ? '#67e8f9' : '#4ade80', 8, 5);
             this.audio.playShellBounce();
           } else {
             sh.life = 0;
           }
         }
-        sh.y = near.sample.y + 0.55;
+        sh.y = getTrackSurfaceHeight(near.sample, near.signedLateral, this.circuit.roadHalfWidth) + 0.55;
       }
 
       sh.mesh.position.set(sh.x, sh.y, sh.z);
@@ -3241,7 +3290,7 @@ export class KartEngine {
         if (!isBattle) {
           const nearBan = findNearestTrackSample(this.samples, ban.x, ban.z, ban.sampleHintIdx);
           ban.sampleHintIdx = nearBan.index;
-          groundY = (nearBan.sample.y ?? 0) + 0.08;
+          groundY = getTrackSurfaceHeight(nearBan.sample, nearBan.signedLateral, this.circuit.roadHalfWidth);
         }
         if (ban.y <= groundY) {
           ban.y = groundY;
@@ -3481,7 +3530,25 @@ export class KartEngine {
       const k = this.karts[i];
       const rig = this.rigs[i];
       rig.root.position.set(k.x, k.y, k.z);
-      rig.root.rotation.y = k.heading;
+      // Physics already resolves the nearest road sample and stores its t on every fixed step.
+      // Reuse it for visuals instead of scanning 77 track samples again per kart and render frame.
+      const roadSample =
+        !isBattle && this.samples.length > 0
+          ? sampleTrackAtT(this.samples, k.trackT)
+          : undefined;
+      const roadDx = roadSample ? k.x - roadSample.x : 0;
+      const roadDz = roadSample ? k.z - roadSample.z : 0;
+      const roadSignedLateral = roadSample
+        ? roadDx * roadSample.rx + roadDz * roadSample.rz
+        : 0;
+      // Bank the complete rig (including wheels) with the nearby road surface.
+      // Steering/drift lean remains a separate body-only animation below.
+      const maxRoadDistance = this.circuit.roadHalfWidth + 1.0;
+      const roadBankAngle =
+        roadSample && k.grounded && roadDx * roadDx + roadDz * roadDz <= maxRoadDistance * maxRoadDistance
+          ? getTrackBankAngle(roadSample)
+          : 0;
+      rig.root.rotation.set(0, k.heading, roadBankAngle, 'YXZ');
 
       const sScale = k.shrinkTimer > 0 ? 0.62 : 1.0;
       rig.root.scale.setScalar(sScale);
@@ -3525,13 +3592,17 @@ export class KartEngine {
       const trickFlip = k.trickAnimTimer > 0 ? (1 - k.trickAnimTimer / 0.52) * Math.PI * 2 : 0;
       const boostSquat = k.boostTimer > 0 ? -0.055 : 0;
       const extraCornerRoll = k.visualSteer * speedRatio * (rig.category === 'moto' ? 0.16 : 0.06);
-      rig.bodyTilt.rotation.x = k.pitch + boostSquat + trickFlip;
+      rig.bodyTilt.rotation.x = k.pitch + k.wheelieAngle + boostSquat + trickFlip;
       rig.bodyTilt.rotation.z = k.roll + extraCornerRoll + k.antigravBank;
       const squishY = k.squishTimer > 0 ? 0.38 : 1.0;
       const squishXZ = k.squishTimer > 0 ? 1.24 : 1.0;
       rig.bodyTilt.scale.set(squishXZ, squishY, squishXZ);
 
-      const groundY = isBattle ? 0 : (this.samples[Math.floor(k.trackT * this.samples.length) % this.samples.length]?.y ?? k.y);
+      const groundY = isBattle
+        ? 0
+        : roadSample
+        ? getTrackSurfaceHeight(roadSample, roadSignedLateral, this.circuit.roadHalfWidth)
+        : k.y;
       rig.shadowDisc.position.y = Math.max(-3, -Math.max(0, k.y - groundY) + 0.05);
 
       rig.frontWheels.forEach((fw) => {

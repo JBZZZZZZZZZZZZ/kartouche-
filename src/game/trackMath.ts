@@ -60,13 +60,106 @@ export function isTInZone(t: number, zones?: [number, number][]): boolean {
   return zones.some(([a, b]) => (a <= b ? w >= a && w <= b : w >= a || w <= b));
 }
 
+/**
+ * Height of the drivable road deck at a lateral position.
+ * Must stay in sync with buildRoadRibbonWithKerbs: the deck is banked
+ * linearly from its centre (+0.08m) to the left/right kerb edges.
+ */
+export function getTrackBankAngle(sample: TrackSample): number {
+  return Math.atan(Math.sin(sample.bank) * 0.45);
+}
+
+export function getTrackSurfaceHeight(
+  sample: TrackSample,
+  signedLateral: number,
+  roadHalfWidth: number
+): number {
+  const halfWidth = Math.max(0.001, roadHalfWidth);
+  const lateralRatio = Math.max(-1, Math.min(1, signedLateral / halfWidth));
+  return sample.y + 0.08 + lateralRatio * Math.tan(getTrackBankAngle(sample)) * halfWidth;
+}
+
+function getCircuitReliefPhase(circuitId: string): number {
+  let hash = 2166136261;
+  for (let i = 0; i < circuitId.length; i++) {
+    hash = Math.imul(hash ^ circuitId.charCodeAt(i), 16777619);
+  }
+  return (hash >>> 0) / 4294967295;
+}
+
+function wrappedTrackDistance(a: number, b: number): number {
+  const delta = Math.abs((((a - b) % 1) + 1) % 1);
+  return Math.min(delta, 1 - delta);
+}
+
+function smoothTrackBump(t: number, center: number, width: number): number {
+  const distance = wrappedTrackDistance(t, center);
+  if (distance >= width) return 0;
+  return 0.5 + 0.5 * Math.cos((distance / width) * Math.PI);
+}
+
+/**
+ * Deterministic elevation profile shared by rendering, physics, AI and network peers.
+ * Each circuit receives two raised bridge crests, a ravine and gentle rolling terrain.
+ */
+export function getCircuitBridgeTs(circuit: CircuitDef): [number, number] {
+  const phase = getCircuitReliefPhase(circuit.id);
+  return [0.13 + phase * 0.12, 0.59 + ((phase * 0.73) % 1) * 0.12];
+}
+
+export function getCircuitReliefHeight(circuit: CircuitDef, t: number): number {
+  const phase = getCircuitReliefPhase(circuit.id);
+  const wrappedT = ((t % 1) + 1) % 1;
+  const [bridgeA, bridgeB] = getCircuitBridgeTs(circuit);
+  const ravine = 0.35 + ((phase * 0.41) % 1) * 0.16;
+  const biomeScale =
+    circuit.biome === 'canyon' || circuit.biome === 'alpine' || circuit.biome === 'volcano'
+      ? 1.12
+      : circuit.biome === 'city' || circuit.biome === 'stadium'
+      ? 0.88
+      : 1.0;
+  const rolling =
+    Math.sin((wrappedT * Math.PI * 2 * 3) + phase * Math.PI * 2) * 0.72 +
+    Math.sin((wrappedT * Math.PI * 2 * 5) - phase * Math.PI) * 0.32;
+  return biomeScale * (
+    smoothTrackBump(wrappedT, bridgeA, 0.062) * 5.8 +
+    smoothTrackBump(wrappedT, bridgeB, 0.052) * 4.4 -
+    smoothTrackBump(wrappedT, ravine, 0.048) * 3.8 +
+    rolling
+  );
+}
+
+/** Match the biome ground plane used by buildCircuitScene. */
+export function getCircuitGroundY(circuit: CircuitDef): number {
+  return circuit.biome === 'coast' || circuit.biome === 'beach'
+    ? -0.9
+    : circuit.biome === 'volcano'
+    ? -2.6
+    : -0.3;
+}
+
+/**
+ * A short bridge break follows one of the circuit's existing launch ramps.
+ * The same deterministic gap is used by scene geometry and kart physics.
+ */
+export function getCircuitDropZones(circuit: CircuitDef): [number, number][] {
+  if (circuit.rampTs.length === 0) return [];
+  const phase = getCircuitReliefPhase(circuit.id);
+  const rampIndex = Math.floor(phase * circuit.rampTs.length) % circuit.rampTs.length;
+  const start = (circuit.rampTs[rampIndex] + 0.0014) % 1;
+  return [[start, (start + 0.0062) % 1]];
+}
+
 export function buildTrackSamples(circuit: CircuitDef, count = 520, mirror = false): TrackSample[] {
   const pts: [number, number, number][] = mirror
     ? circuit.controlPoints.map(([x, y, z]) => [-x, y, z] as [number, number, number])
     : circuit.controlPoints;
   const rawPts: Vec3[] = [];
   for (let i = 0; i < count; i++) {
-    rawPts.push(evaluateCircuitPoint(pts, i / count));
+    const t = i / count;
+    const point = evaluateCircuitPoint(pts, t);
+    point.y = Math.max(point.y + getCircuitReliefHeight(circuit, t), getCircuitGroundY(circuit) + 0.35);
+    rawPts.push(point);
   }
 
   const samples: TrackSample[] = [];

@@ -37,6 +37,9 @@ export interface CompactKartStatePacket {
   drifting: boolean;
   driftTier: 0 | 1 | 2 | 3;
   boosting: boolean;
+  wheelieAngle?: number;
+  trickAnimTimer?: number;
+  fallen?: boolean;
   lap: number;
   coins: number;
   battleBalloons: number;
@@ -440,7 +443,11 @@ export function parseSyncPacket(raw: string, expectedRoomCode?: string): LocalSy
         !isFiniteNumber(obj.heading) ||
         !isFiniteNumber(obj.speed) ||
         !isFiniteNumber(obj.lap) ||
-        !isFiniteNumber(obj.coins)
+        !isFiniteNumber(obj.coins) ||
+        ('wheelieAngle' in obj && (!isFiniteNumber(obj.wheelieAngle) || Math.abs(obj.wheelieAngle) > 0.6)) ||
+        ('fallen' in obj && typeof obj.fallen !== 'boolean') ||
+        ('trickAnimTimer' in obj &&
+          (!isFiniteNumber(obj.trickAnimTimer) || obj.trickAnimTimer < 0 || obj.trickAnimTimer > 0.6))
       ) {
         return null;
       }

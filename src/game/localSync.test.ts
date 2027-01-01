@@ -51,6 +51,18 @@ test('parseSyncPacket validates room code, schema, and rejects malformed payload
   assert.ok(parsed && parsed.type === 'kart:state');
   assert.equal(parsed.coins, 7);
 
+  // Optional motorcycle pose fields are accepted from new peers and remain backward-compatible.
+  const wheeliePayload = { ...(JSON.parse(valid) as Record<string, unknown>), wheelieAngle: 0.31, trickAnimTimer: 0.42 };
+  const wheeliePacket = parseSyncPacket(JSON.stringify(wheeliePayload), 'VOL404');
+  assert.ok(wheeliePacket && wheeliePacket.type === 'kart:state');
+  assert.equal(wheeliePacket.wheelieAngle, 0.31);
+  assert.equal(wheeliePacket.trickAnimTimer, 0.42);
+  assert.equal(parseSyncPacket(JSON.stringify({ ...wheeliePayload, fallen: true }), 'VOL404')?.type, 'kart:state');
+  assert.equal(
+    parseSyncPacket(JSON.stringify({ ...wheeliePayload, wheelieAngle: 2.5 }), 'VOL404'),
+    null
+  );
+
   const hello = parseSyncPacket(
     JSON.stringify({
       type: 'peer:hello',

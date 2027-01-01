@@ -293,6 +293,9 @@ export const CIRCUITS: CircuitDef[] = [
       cannons: [
         { id: 'cy-c1', startT: 0.72, endT: 0.82, lateralOffset: 0, radius: 4.2, arcHeight: 19, durationSec: 1.45, exitMode: 'glide', exitSpeed: 48, colorHex: '#f59e0b' },
       ],
+      secretPaths: [
+        { id: 'cy-s1', startT: 0.46, endT: 0.55, side: 'left', width: 7.2, condition: 'boost', colorHex: '#fbbf24' },
+      ],
     },
     platinumTimeSec: 170,
     goldTimeSec: 192,
@@ -459,6 +462,9 @@ export const CIRCUITS: CircuitDef[] = [
         { id: 'ct-cv1', startT: 0.82, endT: 0.91, minLateral: -11, maxLateral: -0.5, forwardVel: 14, lateralVel: 0, colorHex: '#22d3ee' },
         { id: 'ct-cv2', startT: 0.82, endT: 0.91, minLateral: 0.5, maxLateral: 11, forwardVel: -6, lateralVel: 0, colorHex: '#f43f5e' },
       ],
+      secretPaths: [
+        { id: 'ct-s1', startT: 0.17, endT: 0.25, side: 'right', width: 6.8, condition: 'open-on-lap', openAtLap: 2, colorHex: '#22d3ee' },
+      ],
     },
     platinumTimeSec: 185,
     goldTimeSec: 210,
@@ -535,6 +541,9 @@ export const CIRCUITS: CircuitDef[] = [
       spheres: [
         { id: 'al-sp1', t: 0.58, mode: 'bounce', radius: 2.2, speed: 3.1, lateralSpan: 8.5, phaseOffset: 0.2, knockback: 14, colorHex: '#e0f2fe' },
         { id: 'al-sp2', t: 0.64, mode: 'sweep', radius: 2.0, speed: 3.6, lateralSpan: 8.2, phaseOffset: 1.5, knockback: 13, colorHex: '#bae6fd' },
+      ],
+      secretPaths: [
+        { id: 'al-s1', startT: 0.73, endT: 0.82, side: 'left', width: 7.2, condition: 'free', elevated: true, colorHex: '#bae6fd' },
       ],
     },
     platinumTimeSec: 192,
@@ -613,6 +622,9 @@ export const CIRCUITS: CircuitDef[] = [
       cannons: [
         { id: 'vl-c1', startT: 0.76, endT: 0.87, lateralOffset: 0, radius: 4.3, arcHeight: 22, durationSec: 1.5, exitMode: 'glide', exitSpeed: 50, colorHex: '#ef4444' },
       ],
+      secretPaths: [
+        { id: 'vl-s1', startT: 0.6, endT: 0.68, side: 'right', width: 7.0, condition: 'boost', colorHex: '#fb923c' },
+      ],
     },
     platinumTimeSec: 170,
     goldTimeSec: 192,
@@ -685,6 +697,9 @@ export const CIRCUITS: CircuitDef[] = [
       ],
       reactiveTiles: [
         { id: 'st-rt1', startT: 0.74, endT: 0.86, count: 8, bounceAmp: 6.8, colorHex: '#38bdf8' },
+      ],
+      secretPaths: [
+        { id: 'st-s1', startT: 0.08, endT: 0.15, side: 'left', width: 6.8, condition: 'free', elevated: true, colorHex: '#4ade80' },
       ],
     },
     platinumTimeSec: 158,
@@ -835,6 +850,9 @@ export const CIRCUITS: CircuitDef[] = [
       ],
       spheres: [
         { id: 'de-sp1', t: 0.69, mode: 'bounce', radius: 2.3, speed: 2.8, lateralSpan: 8.8, phaseOffset: 0.5, knockback: 14.5, colorHex: '#d97706' },
+      ],
+      secretPaths: [
+        { id: 'de-s1', startT: 0.48, endT: 0.57, side: 'right', width: 7.3, condition: 'boost', colorHex: '#facc15' },
       ],
     },
     platinumTimeSec: 168,

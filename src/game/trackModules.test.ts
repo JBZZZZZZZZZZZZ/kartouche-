@@ -2,13 +2,16 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { CIRCUITS, getCircuitById } from './catalog';
 import { createInitialKartState, resolveKartCollisions } from './physics';
-import { buildTrackSamples, sampleTrackAtT } from './trackMath';
+import { buildTrackSamples, getTrackSurfaceHeight, sampleTrackAtT } from './trackMath';
 import {
   applySanctionToKart,
   applyTrackModulesToKart,
   computeBeatClock,
+  evaluateBumperPose,
   evaluateCrusherState,
   evaluateGeyserState,
+  evaluateSpherePose,
+  evaluateTrafficPose,
   initCannonLaunch,
   isSecretPathOpen,
   resolveVehicleModePriority,
@@ -61,8 +64,13 @@ test('vehicle state machine preemption priority follows cannon > glide > antigra
 test('cannon launch locks control, flies quadratic bezier, ignores sanctions, and exits into glide', () => {
   const { circuit, samples, kart } = makeKart('canyon', 0.72);
   const cannon = circuit.modules!.cannons![0];
-  initCannonLaunch(kart, cannon, samples);
+  const cannonEndSample = sampleTrackAtT(samples, cannon.endT);
+  const expectedEndDeckY =
+    getTrackSurfaceHeight(cannonEndSample, cannon.lateralOffset * 0.25, circuit.roadHalfWidth) +
+    (cannon.exitMode === 'glide' ? 6.5 : 0.8);
+  initCannonLaunch(kart, cannon, samples, circuit.roadHalfWidth);
 
+  assert.ok(Math.abs(kart.cannonEndY - expectedEndDeckY) < 0.0001, 'cannon exit should match banked road height');
   assert.equal(kart.vehicleMode, 'cannon');
   assert.equal(kart.modeLockedByCannon, true);
   assert.equal(applySanctionToKart(kart, 'burn'), false, 'Cannon must be immune to external burn sanction');
@@ -79,6 +87,33 @@ test('cannon launch locks control, flies quadratic bezier, ignores sanctions, an
   assert.equal(kart.modeLockedByCannon, false);
   assert.equal(kart.vehicleMode, 'glide');
   assert.ok(kart.speed >= cannon.exitSpeed);
+});
+
+test('moving modular obstacles follow the banked deck at their lateral positions', () => {
+  const city = getCircuitById('city');
+  const citySamples = buildTrackSamples(city, 240);
+  const bumper = city.modules!.bumpers![0];
+  const bumperPose = evaluateBumperPose(bumper, 1.7, citySamples, city.roadHalfWidth);
+  const bumperSample = sampleTrackAtT(citySamples, bumper.t);
+  assert.ok(
+    Math.abs(bumperPose.y - getTrackSurfaceHeight(bumperSample, bumperPose.lateral, city.roadHalfWidth)) < 0.0001
+  );
+
+  const traffic = city.modules!.traffic![0];
+  const trafficPose = evaluateTrafficPose(traffic, 0, 1.2, citySamples, city.roadHalfWidth);
+  const trafficSample = sampleTrackAtT(citySamples, trafficPose.t);
+  assert.ok(
+    Math.abs(trafficPose.y - getTrackSurfaceHeight(trafficSample, trafficPose.lateral, city.roadHalfWidth)) < 0.0001
+  );
+
+  const alpine = getCircuitById('alpine');
+  const alpineSamples = buildTrackSamples(alpine, 240);
+  const sphere = alpine.modules!.spheres![0];
+  const spherePose = evaluateSpherePose(sphere, 2.4, alpineSamples, alpine.roadHalfWidth);
+  const sphereSample = sampleTrackAtT(alpineSamples, sphere.t);
+  const expectedSphereY =
+    getTrackSurfaceHeight(sphereSample, spherePose.lateral, alpine.roadHalfWidth) + sphere.radius * 0.92;
+  assert.ok(Math.abs(spherePose.y - expectedSphereY) < 0.0001);
 });
 
 test('antigrav kart-to-kart collisions grant Spin-Boost turbo instead of slowing down', () => {

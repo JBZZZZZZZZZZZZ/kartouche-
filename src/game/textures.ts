@@ -33,7 +33,10 @@ function configureTexture(
   tex.wrapS = wrapS;
   tex.wrapT = wrapT;
   tex.repeat.set(repeatX, repeatY);
-  tex.anisotropy = Math.min(4, renderer.capabilities.getMaxAnisotropy());
+  // Preserve road and terrain detail when viewed at a shallow camera angle.
+  // High-density desktop rendering can afford stronger anisotropic filtering; touch/low-DPR stays lighter.
+  const anisotropyTarget = renderer.getPixelRatio() > 1.25 ? 8 : 6;
+  tex.anisotropy = Math.min(anisotropyTarget, renderer.capabilities.getMaxAnisotropy());
   return tex;
 }
 

@@ -665,6 +665,7 @@ export function buildCompositeKartRig(
   const spec = getKartById(kartId);
   const char = getCharacterById(characterId);
   const root = new THREE.Group();
+  root.rotation.order = 'YXZ'; // yaw first, then bank around the vehicle's forward axis
   const bodyTilt = new THREE.Group();
   root.add(bodyTilt);
 

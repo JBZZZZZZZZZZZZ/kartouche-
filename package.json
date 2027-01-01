@@ -8,7 +8,8 @@
     "build": "vite build",
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
-    "lint": "tsc --noEmit"
+    "lint": "tsc --noEmit",
+    "test": "tsx --test src/game/localSync.test.ts src/game/physics.test.ts src/game/trackModules.test.ts"
   },
   "dependencies": {
     "@google/genai": "^2.4.0",
@@ -34,5 +35,10 @@
     "tsx": "^4.21.0",
     "typescript": "^7.0.2",
     "vite-plugin-pwa": "^2.0.0"
+  },
+  "overrides": {
+    "workbox-build": {
+      "glob": "15.0.21"
+    }
   }
 }

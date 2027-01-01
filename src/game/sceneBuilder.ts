@@ -30,7 +30,7 @@ import {
   createWaterRippleTexture,
 } from './textures';
 import { OFFROAD_RAIL_OFFSET, sampleOffroadHeightOffset } from './physics';
-import { normalizeAngleDiff, sampleTrackAtT, type TrackSample } from './trackMath';
+import { getCircuitBridgeTs, getCircuitDropZones, getCircuitGroundY, getTrackSurfaceHeight, isTInZone, normalizeAngleDiff, sampleTrackAtT, type TrackSample } from './trackMath';
 import type { CircuitDef } from './types';
 
 export interface SceneFlagAnimState {
@@ -77,6 +77,126 @@ export interface SceneAssets {
   floatingProps?: SceneFloatingProp[];
 }
 
+
+/**
+ * One-piece foliage volume with a scalloped low-poly outline.
+ * Unlike a stack of spheres, the crown has a continuous silhouette and stays one instanced draw call.
+ */
+function createFoliageCanopyGeometry(radius = 1, verticalScale = 0.84): THREE.BufferGeometry {
+  const geometry = new THREE.IcosahedronGeometry(1, 2);
+  const position = geometry.getAttribute('position') as THREE.BufferAttribute;
+  const vertex = new THREE.Vector3();
+
+  for (let i = 0; i < position.count; i++) {
+    vertex.fromBufferAttribute(position, i).normalize();
+    const azimuth = Math.atan2(vertex.z, vertex.x);
+    const latitude = vertex.y;
+    const edge = Math.pow(Math.max(0, 1 - latitude * latitude), 0.58);
+    const lobes =
+      1 +
+      0.14 * Math.cos(azimuth * 7 + latitude * 3.1) * edge +
+      0.055 * Math.cos(azimuth * 13 - latitude * 4.2) * edge +
+      0.025 * Math.sin(azimuth * 19 + latitude * 8) * edge;
+    position.setXYZ(
+      i,
+      vertex.x * radius * lobes,
+      radius * (latitude * verticalScale + 0.035 * Math.sin(azimuth * 5 + 0.8) * edge),
+      vertex.z * radius * lobes
+    );
+  }
+
+  position.needsUpdate = true;
+  geometry.computeVertexNormals();
+  geometry.computeBoundingSphere();
+  return geometry;
+}
+
+/** Fan of tapered, curved ribbons for palm crowns; a single mesh instead of spherical foliage. */
+function createPalmFrondGeometry(length = 3.0): THREE.BufferGeometry {
+  const positions: number[] = [];
+  const indices: number[] = [];
+  const blades = 11;
+  const segments = 6;
+
+  for (let blade = 0; blade < blades; blade++) {
+    const angle = (blade / blades) * Math.PI * 2 + (blade % 3) * 0.13;
+    const dirX = Math.cos(angle);
+    const dirZ = Math.sin(angle);
+    const sideX = -dirZ;
+    const sideZ = dirX;
+    const base = positions.length / 3;
+
+    for (let step = 0; step <= segments; step++) {
+      const t = step / segments;
+      const centerX = dirX * length * t;
+      const centerZ = dirZ * length * t;
+      const centerY = 0.28 + 0.48 * Math.sin(t * Math.PI) - 0.72 * t * t;
+      const width = 0.34 * Math.pow(Math.max(0, Math.sin(t * Math.PI)), 0.82) * (1 - 0.18 * t);
+      positions.push(
+        centerX - sideX * width, centerY, centerZ - sideZ * width,
+        centerX + sideX * width, centerY, centerZ + sideZ * width
+      );
+
+      if (step > 0) {
+        const previous = base + (step - 1) * 2;
+        const current = base + step * 2;
+        indices.push(previous, previous + 1, current, previous + 1, current + 1, current);
+      }
+    }
+  }
+
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geometry.setIndex(indices);
+  geometry.computeVertexNormals();
+  geometry.computeBoundingSphere();
+  return geometry;
+}
+
+/** Small multi-blade tufts used as instanced trackside ground cover. */
+function createGrassTuftGeometry(): THREE.BufferGeometry {
+  const positions: number[] = [];
+  const indices: number[] = [];
+  const blades = 7;
+  const segments = 4;
+
+  for (let blade = 0; blade < blades; blade++) {
+    const angle = (blade / blades) * Math.PI * 2;
+    const dirX = Math.cos(angle);
+    const dirZ = Math.sin(angle);
+    const sideX = -dirZ;
+    const sideZ = dirX;
+    const height = 0.82 + (blade % 3) * 0.16;
+    const bend = 0.3 + (blade % 2) * 0.12;
+    const base = positions.length / 3;
+
+    for (let step = 0; step <= segments; step++) {
+      const t = step / segments;
+      const centerX = dirX * bend * t * t;
+      const centerZ = dirZ * bend * t * t;
+      const centerY = height * t;
+      const width = 0.115 * Math.pow(Math.max(0, Math.sin(t * Math.PI)), 0.72) + 0.012 * (1 - t);
+      positions.push(
+        centerX - sideX * width, centerY, centerZ - sideZ * width,
+        centerX + sideX * width, centerY, centerZ + sideZ * width
+      );
+
+      if (step > 0) {
+        const previous = base + (step - 1) * 2;
+        const current = base + step * 2;
+        indices.push(previous, previous + 1, current, previous + 1, current + 1, current);
+      }
+    }
+  }
+
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geometry.setIndex(indices);
+  geometry.computeVertexNormals();
+  geometry.computeBoundingSphere();
+  return geometry;
+}
+
 export function addCumulusClouds(
   scene: THREE.Scene,
   tintHex = '#ffffff',
@@ -96,7 +216,8 @@ export function addCumulusClouds(
     metalness: 0.0,
   });
 
-  const totalPuffs = count * 5;
+  // Seven overlapping lobes create fuller, less repetitive silhouettes while staying one draw call.
+  const totalPuffs = count * 7;
   const inst = new THREE.InstancedMesh(puffGeo, puffMat, totalPuffs);
   const dummy = new THREE.Object3D();
   const col = new THREE.Color();
@@ -116,6 +237,8 @@ export function addCumulusClouds(
       [15, -0.8, -2, 13.5, 9.5, 11],
       [-6, 6.2, -3, 12, 9, 10],
       [8, 5.2, 4, 10.5, 8, 9.5],
+      [-23, 2.2, -7, 10.5, 7.2, 9.4],
+      [22, 2.8, 7, 11.2, 7.5, 9.8],
     ];
     offsets.forEach(([ox, oy, oz, sx, sy, sz], pi) => {
       dummy.position.set(cx + ox * scale, cy + oy * scale, cz + oz * scale);
@@ -264,8 +387,15 @@ export function buildHorizonTerrainRing(
   const outerH = biome === 'city' ? 42 : biome === 'coast' || biome === 'beach' ? 28 : 48;
   const outerAmp = biome === 'canyon' || biome === 'alpine' || biome === 'volcano' ? 88 : 52;
 
-  buildRing(innerRadius, 120, innerH, innerAmp, 64, 0.3, `#${tintA.getHexString()}`, innerTex, isMesa);
-  buildRing(outerRadius, 180, outerH, outerAmp, 72, 2.1, `#${tintB.getHexString()}`, outerTex, isMesa);
+  // More angular samples soften the distant skyline without adding extra draw calls.
+  buildRing(innerRadius, 120, innerH, innerAmp, 96, 0.3, `#${tintA.getHexString()}`, innerTex, isMesa);
+  buildRing(outerRadius, 180, outerH, outerAmp, 112, 2.1, `#${tintB.getHexString()}`, outerTex, isMesa);
+
+  // A fog-tinted third ridge creates atmospheric depth behind the nearer mountains.
+  const tintC = new THREE.Color(groundColor).lerp(new THREE.Color(fogColor), 0.72);
+  const farH = biome === 'city' || biome === 'stadium' ? 18 : biome === 'coast' || biome === 'beach' ? 22 : 26;
+  const farAmp = biome === 'canyon' || biome === 'alpine' || biome === 'volcano' ? 34 : 24;
+  buildRing(1020, 280, farH, farAmp, 120, 4.4, `#${tintC.getHexString()}`, outerTex, false);
 }
 
 function buildRoadRibbonWithKerbs(
@@ -283,7 +413,8 @@ function buildRoadRibbonWithKerbs(
   railMat: THREE.Material,
   postMat: THREE.Material,
   biome: CircuitDef['biome'],
-  groundY: number
+  groundY: number,
+  dropZones: [number, number][] = []
 ): THREE.Group {
   const group = new THREE.Group();
   const n = samples.length;
@@ -335,6 +466,7 @@ function buildRoadRibbonWithKerbs(
     const prevS = samples[(idxSample - 3 + n) % n];
     const s = samples[idxSample];
     const aheadS = samples[(idxSample + 3) % n];
+    const nextS = samples[(idxSample + 1) % n];
     const bankLift = Math.sin(s.bank) * halfWidth * 0.45;
     const lx = s.x - s.rx * halfWidth;
     const lz = s.z - s.rz * halfWidth;
@@ -395,7 +527,7 @@ function buildRoadRibbonWithKerbs(
     // 5 vertices on left + 5 on right = 10 vertices per ring
     for (let k = 0; k < shoulderStops.length; k++) {
       const off = shoulderStops[k];
-      const dune = k === 0 ? -0.06 : sampleOffroadHeightOffset(halfWidth + off, halfWidth, s, -1, biome);
+      const dune = k === 0 ? 0 : sampleOffroadHeightOffset(halfWidth + off, halfWidth, s, -1, biome);
       skirtPos.push(lx - s.rx * off, ly + dune, lz - s.rz * off);
       skirtUv.push(k / 3 * 0.45, vCoord);
     }
@@ -404,7 +536,7 @@ function buildRoadRibbonWithKerbs(
 
     for (let k = 0; k < shoulderStops.length; k++) {
       const off = shoulderStops[k];
-      const dune = k === 0 ? -0.06 : sampleOffroadHeightOffset(halfWidth + off, halfWidth, s, 1, biome);
+      const dune = k === 0 ? 0 : sampleOffroadHeightOffset(halfWidth + off, halfWidth, s, 1, biome);
       skirtPos.push(rx + s.rx * off, ry + dune, rz + s.rz * off);
       skirtUv.push(k / 3 * 0.45, vCoord);
     }
@@ -430,7 +562,7 @@ function buildRoadRibbonWithKerbs(
     const rv = (i / n) * 80;
     railUv.push(0, rv, 1, rv, 0, rv, 1, rv);
 
-    if (i < n && i % 2 === 0) {
+    if (i < n && i % 2 === 0 && !isTInZone(s.t, dropZones)) {
       [-1, 1].forEach((side) => {
         const px = side < 0 ? rlX - s.rx * 0.22 : rrX + s.rx * 0.22;
         const pz = side < 0 ? rlZ - s.rz * 0.22 : rrZ + s.rz * 0.22;
@@ -443,7 +575,8 @@ function buildRoadRibbonWithKerbs(
       });
     }
 
-    if (i < n) {
+    // Leave a real opening in the deck, kerbs, shoulder and guardrails at each bridge break.
+    if (i < n && !isTInZone(s.t, dropZones) && !isTInZone(nextS.t, dropZones)) {
       const a = i * 2;
       indices.push(a, a + 1, a + 2, a + 1, a + 3, a + 2);
       grooveIdx.push(a, a + 1, a + 2, a + 1, a + 3, a + 2);
@@ -589,7 +722,7 @@ function buildTrackObstacles(
     const ox = s.x + s.rx * obs.lateralOffset;
     const oz = s.z + s.rz * obs.lateralOffset;
     const group = new THREE.Group();
-    group.position.set(ox, s.y, oz);
+    group.position.set(ox, getTrackSurfaceHeight(s, obs.lateralOffset, circuit.roadHalfWidth), oz);
 
     if (obs.kind === 'barrel') {
       const drum = new THREE.Mesh(new THREE.CylinderGeometry(1.15, 1.15, 2.2, 16), barrelBodyMat);
@@ -682,6 +815,46 @@ function addUniversalTracksideDecor(
   const dummy = new THREE.Object3D();
   const tint = new THREE.Color();
   const decorGroup = new THREE.Group();
+  const tracksideIsClear = (x: number, z: number, clearance: number, sourceIndex: number): boolean => {
+    const minSq = clearance * clearance;
+    for (let k = 0; k < n; k++) {
+      const indexDistance = Math.abs(k - sourceIndex);
+      if (Math.min(indexDistance, n - indexDistance) <= 4) continue;
+      const sample = samples[k];
+      const dx = x - sample.x;
+      const dz = z - sample.z;
+      if (dx * dx + dz * dz < minSq) return false;
+    }
+    return true;
+  };
+  const safeTracksidePoint = (
+    sample: TrackSample,
+    sourceIndex: number,
+    preferredSide: number,
+    minDistance: number,
+    clearance: number
+  ) => {
+    for (let sideTry = 0; sideTry < 2; sideTry++) {
+      const side = sideTry === 0 ? preferredSide : -preferredSide;
+      for (let step = 0; step < 36; step++) {
+        const distance = minDistance + step * 4;
+        const x = sample.x + sample.rx * side * distance;
+        const z = sample.z + sample.rz * side * distance;
+        if (tracksideIsClear(x, z, clearance, sourceIndex)) {
+          return { x, z, side, distance };
+        }
+      }
+    }
+    // Extremely tight layouts get a much wider fallback rather than a prop being placed over asphalt.
+    const side = preferredSide;
+    const distance = minDistance + 260;
+    return {
+      x: sample.x + sample.rx * side * distance,
+      z: sample.z + sample.rz * side * distance,
+      side,
+      distance,
+    };
+  };
 
   // 1) Festival spectator grandstands flanking the Start/Finish straight & mid-lap!
   const crowdTex = createGrandstandCrowdTexture(renderer);
@@ -715,13 +888,14 @@ function addUniversalTracksideDecor(
     { t: 0.48, side: -1, len: 20 },
   ];
   standSlots.forEach(({ t, side, len }) => {
-    const s = sampleTrackAtT(samples, t);
-    const dist = circuit.roadHalfWidth + OFFROAD_RAIL_OFFSET + 7.2;
-    const gx = s.x + s.rx * side * dist;
-    const gz = s.z + s.rz * side * dist;
-    const yaw = Math.atan2(s.tx, s.tz) + (side > 0 ? -Math.PI / 2 : Math.PI / 2);
-    addGrandstand(decorGroup, gx, s.y - 0.1, gz, yaw, crowdMat, frameMat, roofMat, isSoftwareGl, len);
-    addBlob(gx, s.y + 0.04, gz, len * 0.42);
+    const sourceIndex = Math.floor(t * n) % n;
+    const s = samples[sourceIndex];
+    const dist = circuit.roadHalfWidth + OFFROAD_RAIL_OFFSET + 10.0;
+    const point = safeTracksidePoint(s, sourceIndex, side, dist, circuit.roadHalfWidth + 5.0);
+    const surfaceY = getTrackSurfaceHeight(s, point.side * point.distance, circuit.roadHalfWidth);
+    const yaw = Math.atan2(s.tx, s.tz) + (point.side > 0 ? -Math.PI / 2 : Math.PI / 2);
+    addGrandstand(decorGroup, point.x, surfaceY - 0.18, point.z, yaw, crowdMat, frameMat, roofMat, isSoftwareGl, len);
+    addBlob(point.x, surfaceY - 0.04, point.z, len * 0.42);
   });
 
   // 2) Crisp chevron sponsor barrier boards hugging outer curves (speed cue + Mario Kart framing!)
@@ -752,8 +926,9 @@ function addUniversalTracksideDecor(
     if (Math.abs(turn) < 0.045) continue;
     const outerSide = turn > 0 ? 1 : -1;
     const dist = circuit.roadHalfWidth + OFFROAD_RAIL_OFFSET + 0.9;
-    const bankLift = Math.sin(s.bank) * circuit.roadHalfWidth * 0.45 * outerSide;
-    dummy.position.set(s.x + s.rx * outerSide * dist, s.y + bankLift + 0.95, s.z + s.rz * outerSide * dist);
+    const point = safeTracksidePoint(s, i, outerSide, dist, circuit.roadHalfWidth + 1.5);
+    const surfaceY = getTrackSurfaceHeight(s, point.side * point.distance, circuit.roadHalfWidth);
+    dummy.position.set(point.x, surfaceY + 0.87, point.z);
     dummy.rotation.set(0, yaw, 0);
     dummy.scale.set(1, 1, 1);
     dummy.updateMatrix();
@@ -812,11 +987,12 @@ function addUniversalTracksideDecor(
   for (let i = 0; i < lampCount; i++) {
     const s = samples[Math.floor((i / lampCount) * n) % n];
     const side = i % 2 === 0 ? 1 : -1;
-    const dist = circuit.roadHalfWidth + OFFROAD_RAIL_OFFSET + 1.15;
-    const lx = s.x + s.rx * side * dist;
-    const lz = s.z + s.rz * side * dist;
-    const bankLift = Math.sin(s.bank) * circuit.roadHalfWidth * 0.45 * side;
-    const baseY = s.y + bankLift;
+    const dist = circuit.roadHalfWidth + OFFROAD_RAIL_OFFSET + 2.8;
+    const point = safeTracksidePoint(s, Math.floor((i / lampCount) * n) % n, side, dist, circuit.roadHalfWidth + 5.2);
+    const lx = point.x;
+    const lz = point.z;
+    const actualSide = point.side;
+    const baseY = getTrackSurfaceHeight(s, actualSide * point.distance, circuit.roadHalfWidth);
     const yaw = Math.atan2(-s.tx, -s.tz);
 
     dummy.position.set(lx, baseY + 3.7, lz);
@@ -825,15 +1001,15 @@ function addUniversalTracksideDecor(
     dummy.updateMatrix();
     poles.setMatrixAt(i, dummy.matrix);
 
-    const inX = lx - s.rx * side * 0.92;
-    const inZ = lz - s.rz * side * 0.92;
+    const inX = lx - s.rx * actualSide * 0.92;
+    const inZ = lz - s.rz * actualSide * 0.92;
     dummy.position.set(inX, baseY + 7.35, inZ);
     dummy.rotation.set(0, yaw, 0);
     dummy.updateMatrix();
     arms.setMatrixAt(i, dummy.matrix);
 
-    const bx = lx - s.rx * side * 1.68;
-    const bz = lz - s.rz * side * 1.68;
+    const bx = lx - s.rx * actualSide * 1.68;
+    const bz = lz - s.rz * actualSide * 1.68;
     dummy.position.set(bx, baseY + 6.95, bz);
     dummy.scale.setScalar(1);
     dummy.updateMatrix();
@@ -868,19 +1044,22 @@ function addUniversalTracksideDecor(
   for (let i = 0; i < flagCount; i++) {
     const s = samples[Math.floor(((i + 0.5) / flagCount) * n) % n];
     const side = i % 2 === 0 ? -1 : 1;
-    const dist = circuit.roadHalfWidth + OFFROAD_RAIL_OFFSET + 2.0;
-    const fx = s.x + s.rx * side * dist;
-    const fz = s.z + s.rz * side * dist;
+    const dist = circuit.roadHalfWidth + OFFROAD_RAIL_OFFSET + 3.2;
+    const sourceIndex = Math.floor(((i + 0.5) / flagCount) * n) % n;
+    const point = safeTracksidePoint(s, sourceIndex, side, dist, circuit.roadHalfWidth + 2.5);
+    const fx = point.x;
+    const fz = point.z;
+    const surfaceY = getTrackSurfaceHeight(s, point.side * point.distance, circuit.roadHalfWidth);
     const yaw = Math.atan2(-s.tx, -s.tz);
-    dummy.position.set(fx, s.y + 3.0, fz);
+    dummy.position.set(fx, surfaceY + 2.92, fz);
     dummy.rotation.set(0, yaw, 0);
     dummy.scale.set(1, 1, 1);
     dummy.updateMatrix();
     fPoles.setMatrixAt(i, dummy.matrix);
 
-    const bx = fx + s.rx * side * 1.05;
-    const by = s.y + 5.2;
-    const bz = fz + s.rz * side * 1.05;
+    const bx = fx + s.rx * point.side * 1.05;
+    const by = surfaceY + 5.12;
+    const bz = fz + s.rz * point.side * 1.05;
     flagBaseX[i] = bx;
     flagBaseY[i] = by;
     flagBaseZ[i] = bz;
@@ -898,6 +1077,141 @@ function addUniversalTracksideDecor(
   fPoles.computeBoundingSphere();
   fBanners.computeBoundingSphere();
   decorGroup.add(fPoles, fBanners);
+
+
+  // 5) Layered trackside geology and ground cover. Both batches are instanced to keep render cost predictable.
+  const rockPalette =
+    circuit.biome === 'canyon'
+      ? ['#a94f2b', '#d17b4b', '#e8a56c', '#783b2d']
+      : circuit.biome === 'alpine'
+      ? ['#64748b', '#cbd5e1', '#e2e8f0', '#475569']
+      : circuit.biome === 'volcano'
+      ? ['#211c24', '#4b3030', '#75402c', '#a04e2d']
+      : circuit.biome === 'desert'
+      ? ['#a66b35', '#d4a15b', '#edc77a', '#80552f']
+      : circuit.biome === 'coast' || circuit.biome === 'beach'
+      ? ['#647b7a', '#8ba6a2', '#b7c8b7', '#526d73']
+      : circuit.biome === 'city' || circuit.biome === 'stadium'
+      ? ['#475569', '#94a3b8', '#64748b', '#334155']
+      : ['#765445', '#9b765b', '#b5a080', '#596b46'];
+  const tracksideRockTex = createRockStrataTexture(renderer, rockPalette);
+  const rockGeo = new THREE.DodecahedronGeometry(1, 1);
+  const rockMat = new THREE.MeshStandardMaterial({
+    color: '#ffffff',
+    map: tracksideRockTex,
+    bumpMap: tracksideRockTex,
+    bumpScale: 0.16,
+    roughness: 0.92,
+  });
+  const rockCount = isSoftwareGl ? 24 : 44;
+  const hasRockyCliffs =
+    circuit.biome === 'canyon' ||
+    circuit.biome === 'alpine' ||
+    circuit.biome === 'volcano' ||
+    circuit.biome === 'desert';
+  const cliffCount = hasRockyCliffs ? (isSoftwareGl ? 4 : 8) : 0;
+  const rockBatch = new THREE.InstancedMesh(rockGeo, rockMat, rockCount + cliffCount);
+  rockBatch.castShadow = !isSoftwareGl;
+  rockBatch.receiveShadow = true;
+  for (let i = 0; i < rockCount; i++) {
+    const sourceIndex = Math.floor(((i + 0.31) / rockCount) * n) % n;
+    const source = samples[sourceIndex];
+    const side = i % 2 === 0 ? -1 : 1;
+    const point = safeTracksidePoint(
+      source,
+      sourceIndex,
+      side,
+      circuit.roadHalfWidth + OFFROAD_RAIL_OFFSET + 4.0,
+      circuit.roadHalfWidth + OFFROAD_RAIL_OFFSET + 2.3
+    );
+    const size = 1.05 + (i % 5) * 0.46;
+    const groundY = getTrackSurfaceHeight(source, point.side * point.distance, circuit.roadHalfWidth);
+    dummy.position.set(point.x, groundY + size * 0.38, point.z);
+    dummy.scale.set(size * (1.05 + (i % 3) * 0.12), size * (0.62 + (i % 2) * 0.12), size);
+    dummy.rotation.set(i * 0.17, i * 1.37, i * 0.11);
+    dummy.updateMatrix();
+    rockBatch.setMatrixAt(i, dummy.matrix);
+    tint.set('#ffffff').offsetHSL(0, 0, ((i % 5) - 2) * 0.035);
+    rockBatch.setColorAt(i, tint);
+    addBlob(point.x, groundY - 0.12, point.z, size * 1.25);
+  }
+
+  // Larger vertical outcrops create a broken cliff line on rocky circuits without a new draw call.
+  for (let i = 0; i < cliffCount; i++) {
+    const sourceIndex = Math.floor((((i + 0.5) / Math.max(1, cliffCount) + 0.047) % 1) * n);
+    const source = samples[sourceIndex];
+    const side = i % 2 === 0 ? 1 : -1;
+    const point = safeTracksidePoint(
+      source,
+      sourceIndex,
+      side,
+      circuit.roadHalfWidth + OFFROAD_RAIL_OFFSET + 10.5,
+      circuit.roadHalfWidth + OFFROAD_RAIL_OFFSET + 5.5
+    );
+    const size = 3.2 + (i % 3) * 1.15;
+    const groundY = getTrackSurfaceHeight(source, point.side * point.distance, circuit.roadHalfWidth);
+    dummy.position.set(point.x, groundY + size * 0.9, point.z);
+    dummy.scale.set(size * 1.18, size * 2.15, size * 0.82);
+    dummy.rotation.set(0.035 * (i % 3), i * 1.13, 0.045 * (i % 2));
+    dummy.updateMatrix();
+    rockBatch.setMatrixAt(rockCount + i, dummy.matrix);
+    tint.set('#ffffff').offsetHSL(0, 0, ((i % 4) - 1.5) * 0.045);
+    rockBatch.setColorAt(rockCount + i, tint);
+    addBlob(point.x, groundY - 0.12, point.z, size * 1.7);
+  }
+
+  rockBatch.instanceMatrix.needsUpdate = true;
+  if (rockBatch.instanceColor) rockBatch.instanceColor.needsUpdate = true;
+  rockBatch.computeBoundingSphere();
+  decorGroup.add(rockBatch);
+
+  const groundCoverColors =
+    circuit.biome === 'autumn'
+      ? ['#9b4b24', '#c66a2c', '#d69a42']
+      : circuit.biome === 'alpine'
+      ? ['#708a72', '#91a9a0', '#b4c3a9']
+      : circuit.biome === 'desert' || circuit.biome === 'canyon'
+      ? ['#687a36', '#91a14d', '#b7a45b']
+      : circuit.biome === 'volcano'
+      ? ['#475b38', '#64764a', '#8b7640']
+      : circuit.biome === 'city' || circuit.biome === 'stadium'
+      ? ['#247b42', '#3b9852', '#75a85a']
+      : circuit.biome === 'sakura'
+      ? ['#4e8d55', '#7cae68', '#a3b978']
+      : ['#2f8d57', '#55a96d', '#a3bd68'];
+  const grassGeo = createGrassTuftGeometry();
+  const grassMat = new THREE.MeshStandardMaterial({
+    color: '#ffffff',
+    roughness: 0.9,
+    side: THREE.DoubleSide,
+  });
+  const grassCount = isSoftwareGl ? 64 : 112;
+  const grassBatch = new THREE.InstancedMesh(grassGeo, grassMat, grassCount);
+  for (let i = 0; i < grassCount; i++) {
+    const sourceIndex = Math.floor(((i + 0.63) / grassCount) * n) % n;
+    const source = samples[sourceIndex];
+    const side = i % 2 === 0 ? 1 : -1;
+    const point = safeTracksidePoint(
+      source,
+      sourceIndex,
+      side,
+      circuit.roadHalfWidth + OFFROAD_RAIL_OFFSET + 1.35,
+      circuit.roadHalfWidth + OFFROAD_RAIL_OFFSET + 0.95
+    );
+    const groundY = getTrackSurfaceHeight(source, point.side * point.distance, circuit.roadHalfWidth);
+    const scale = 0.68 + (i % 5) * 0.16;
+    dummy.position.set(point.x, groundY + 0.02, point.z);
+    dummy.scale.set(scale, scale * (0.88 + (i % 3) * 0.1), scale);
+    dummy.rotation.set(0, i * 2.399, 0);
+    dummy.updateMatrix();
+    grassBatch.setMatrixAt(i, dummy.matrix);
+    tint.set(groundCoverColors[i % groundCoverColors.length]).offsetHSL(0, 0, ((i % 4) - 1.5) * 0.025);
+    grassBatch.setColorAt(i, tint);
+  }
+  grassBatch.instanceMatrix.needsUpdate = true;
+  if (grassBatch.instanceColor) grassBatch.instanceColor.needsUpdate = true;
+  grassBatch.computeBoundingSphere();
+  decorGroup.add(grassBatch);
 
   scene.add(decorGroup);
   return {
@@ -935,9 +1249,10 @@ function populateBiomeScenery(
     shadowBlobs.push({ x, y, z, r });
   };
 
+  // Check every road sample. Skipping alternate samples misses the opposite lane on tight bends.
   const isClearOfTrack = (x: number, z: number, clearance: number) => {
     const minSq = clearance * clearance;
-    for (let k = 0; k < n; k += 2) {
+    for (let k = 0; k < n; k++) {
       const sp = samples[k];
       const dx = x - sp.x;
       const dz = z - sp.z;
@@ -946,20 +1261,51 @@ function populateBiomeScenery(
     return true;
   };
 
-  const safeOffset = (i: number, minPad: number, extra: number) => {
-    const s = samples[i % n];
-    const side = i % 2 === 0 ? 1 : -1;
-    const effectivePad = Math.max(minPad, OFFROAD_RAIL_OFFSET + 4.8);
-    const dist = circuit.roadHalfWidth + effectivePad + (((i * 37) % 100) / 100) * extra;
-    const x = s.x + s.rx * side * dist;
-    const z = s.z + s.rz * side * dist;
+  // Biome props used to trust a "clear" flag but still spawned when it was false.
+  // Search outward on both sides until their full footprint clears every part of the track.
+  const safeOffset = (i: number, minPad: number, extra: number, footprintRadius = 0) => {
+    const sourceIndex = ((i % n) + n) % n;
+    const s = samples[sourceIndex];
+    const preferredSide = i % 2 === 0 ? 1 : -1;
+    const scatter = (((i * 37) % 100) / 100) * extra;
+    const effectivePad = Math.max(minPad, OFFROAD_RAIL_OFFSET + 10.0);
+    const baseDist = circuit.roadHalfWidth + effectivePad + scatter;
+    const clearance = circuit.roadHalfWidth + OFFROAD_RAIL_OFFSET + 7.0 + footprintRadius;
+
+    for (let sideTry = 0; sideTry < 2; sideTry++) {
+      const side = sideTry === 0 ? preferredSide : -preferredSide;
+      for (let step = 0; step < 48; step++) {
+        const dist = baseDist + step * 5.0;
+        const x = s.x + s.rx * side * dist;
+        const z = s.z + s.rz * side * dist;
+        if (isClearOfTrack(x, z, clearance)) {
+          return {
+            x,
+            z,
+            y: Math.min(0, s.y - 0.5),
+            side,
+            s,
+            clear: true,
+          };
+        }
+      }
+    }
+
+    // Last-resort distant placement for overlapping hairpins and oversized landmarks.
+    const fallbackDist = baseDist + 245;
+    for (let sideTry = 0; sideTry < 2; sideTry++) {
+      const side = sideTry === 0 ? preferredSide : -preferredSide;
+      const x = s.x + s.rx * side * fallbackDist;
+      const z = s.z + s.rz * side * fallbackDist;
+      if (isClearOfTrack(x, z, clearance)) {
+        return { x, z, y: Math.min(0, s.y - 0.5), side, s, clear: true };
+      }
+    }
+    const x = s.x + s.rx * preferredSide * fallbackDist;
+    const z = s.z + s.rz * preferredSide * fallbackDist;
     return {
-      x,
-      z,
-      y: Math.min(0, s.y - 0.5),
-      side,
-      s,
-      clear: isClearOfTrack(x, z, circuit.roadHalfWidth + OFFROAD_RAIL_OFFSET + 4.2),
+      x, z, y: Math.min(0, s.y - 0.5), side: preferredSide, s,
+      clear: isClearOfTrack(x, z, clearance),
     };
   };
 
@@ -1138,7 +1484,7 @@ function populateBiomeScenery(
 
     // Desert sage scrub tufts closer to shoulder edge
     const shrubTex = createFoliageTexture(renderer, '#658c38', '#9ec45a', '#3e5c1f');
-    const shrubGeo = new THREE.SphereGeometry(1.4, 10, 8);
+    const shrubGeo = createFoliageCanopyGeometry(1.4, 0.58);
     const shrubMat = new THREE.MeshStandardMaterial({ map: shrubTex, roughness: 0.78 });
     const shrubs = new THREE.InstancedMesh(shrubGeo, shrubMat, 110);
     for (let i = 0; i < 110; i++) {
@@ -1243,11 +1589,10 @@ function populateBiomeScenery(
     const palmTex = createFoliageTexture(renderer, '#16a34a', '#4ade80', '#0d6b34');
     const trunkGeo = new THREE.CylinderGeometry(0.36, 0.58, 9.2, 10);
     const trunkMat = new THREE.MeshStandardMaterial({ color: '#b57b4a', map: barkTex, roughness: 0.82 });
-    const crownGeo = new THREE.SphereGeometry(2.65, 12, 10);
+    const crownGeo = createPalmFrondGeometry(3.15);
     const crownMat = new THREE.MeshPhysicalMaterial({ map: palmTex, roughness: 0.42, clearcoat: 0.25, envMapIntensity: 0.5 });
     const trunks = new THREE.InstancedMesh(trunkGeo, trunkMat, 140);
-    const crowns = new THREE.InstancedMesh(crownGeo, crownMat, 140 * 3);
-    let cIdx = 0;
+    const crowns = new THREE.InstancedMesh(crownGeo, crownMat, 140);
     for (let i = 0; i < 140; i++) {
       const p = safeOffset(i * 3 + 1, 7.0, 26);
       const sc = 0.8 + (i % 5) * 0.16;
@@ -1257,17 +1602,13 @@ function populateBiomeScenery(
       dummy.updateMatrix();
       trunks.setMatrixAt(i, dummy.matrix);
 
-      for (let f = 0; f < 3; f++) {
-        const fa = i * 0.8 + f * ((Math.PI * 2) / 3);
-        dummy.position.set(p.x + Math.cos(fa) * 1.2 * sc, (8.6 + (f === 0 ? 0.5 : 0)) * sc, p.z + Math.sin(fa) * 1.2 * sc);
-        dummy.scale.set(sc * 1.38, sc * 0.42, sc * 0.72);
-        dummy.rotation.set(0.18, -fa, 0);
-        dummy.updateMatrix();
-        crowns.setMatrixAt(cIdx, dummy.matrix);
-        tint.set('#16c47f').offsetHSL((i % 3) * 0.02, 0, ((f - 1) * 0.05));
-        crowns.setColorAt(cIdx, tint);
-        cIdx++;
-      }
+      dummy.position.set(p.x, 8.7 * sc, p.z);
+      dummy.scale.set(sc * 1.12, sc, sc * 1.12);
+      dummy.rotation.set(0.08 * p.side, i * 0.92, 0);
+      dummy.updateMatrix();
+      crowns.setMatrixAt(i, dummy.matrix);
+      tint.set('#16c47f').offsetHSL((i % 4) * 0.018, 0, ((i % 3) - 1) * 0.045);
+      crowns.setColorAt(i, tint);
       addBlob(p.x, -0.22, p.z, 3.8 * sc);
     }
     trunks.instanceMatrix.needsUpdate = true;
@@ -1446,7 +1787,7 @@ function populateBiomeScenery(
     const mapleTex = createFoliageTexture(renderer, '#e85d04', '#ffd166', '#9b2226');
     const trunkGeo = new THREE.CylinderGeometry(0.45, 0.74, 6.2, 8);
     const trunkMat = new THREE.MeshStandardMaterial({ color: '#6b3e26', map: barkTex, roughness: 0.84 });
-    const crownGeo = new THREE.SphereGeometry(3.4, 12, 10);
+    const crownGeo = createFoliageCanopyGeometry(3.4, 0.9);
     const crownMat = new THREE.MeshPhysicalMaterial({
       color: '#ffffff',
       map: mapleTex,
@@ -1458,9 +1799,8 @@ function populateBiomeScenery(
     });
     const tCount = 165;
     const trunks = new THREE.InstancedMesh(trunkGeo, trunkMat, tCount);
-    const crowns = new THREE.InstancedMesh(crownGeo, crownMat, tCount * 2);
+    const crowns = new THREE.InstancedMesh(crownGeo, crownMat, tCount);
     const autumnPalette = ['#e63946', '#f77f00', '#fcbf49', '#e85d04', '#dc2f02'];
-    let cIdx = 0;
     for (let i = 0; i < tCount; i++) {
       const p = safeOffset(i * 2 + 1, 7.2, 42);
       const sc = 0.78 + (i % 5) * 0.18;
@@ -1472,18 +1812,11 @@ function populateBiomeScenery(
 
       dummy.position.set(p.x, 6.8 * sc, p.z);
       dummy.scale.set(sc * 1.15, sc * 0.95, sc * 1.15);
-      dummy.rotation.set(0, i * 1.2, 0);
+      dummy.rotation.set(0.025, i * 1.2, -0.025);
       dummy.updateMatrix();
-      crowns.setMatrixAt(cIdx, dummy.matrix);
+      crowns.setMatrixAt(i, dummy.matrix);
       tint.set(autumnPalette[i % autumnPalette.length]);
-      crowns.setColorAt(cIdx++, tint);
-
-      dummy.position.set(p.x + Math.cos(i) * 1.4 * sc, 5.8 * sc, p.z + Math.sin(i) * 1.4 * sc);
-      dummy.scale.setScalar(sc * 0.72);
-      dummy.updateMatrix();
-      crowns.setMatrixAt(cIdx, dummy.matrix);
-      tint.set(autumnPalette[(i + 2) % autumnPalette.length]);
-      crowns.setColorAt(cIdx++, tint);
+      crowns.setColorAt(i, tint);
       addBlob(p.x, -0.22, p.z, 3.8 * sc);
     }
     trunks.instanceMatrix.needsUpdate = true;
@@ -1540,14 +1873,15 @@ function populateBiomeScenery(
       clearcoat: 1.0,
       envMapIntensity: 1.35,
     });
-    const pyrPositions = [
-      { x: 0, z: -20, sc: 1.55 },
-      { x: -115, z: -90, sc: 1.15 },
-      { x: 118, z: -120, sc: 1.25 },
-      { x: -290, z: 40, sc: 1.65 },
-      { x: 300, z: 120, sc: 1.45 },
-      { x: 40, z: 295, sc: 1.35 },
-    ];
+    // Place monumental pyramids outside the full road corridor instead of fixed coordinates
+    // that can land directly on this circuit's racing line.
+    const pyramidScales = [1.55, 1.15, 1.25, 1.65, 1.45, 1.35];
+    const pyrPositions = pyramidScales
+      .map((sc, i) => {
+        const p = safeOffset(i * 37 + 11, OFFROAD_RAIL_OFFSET + 12, 28, 31 * sc + 4);
+        return { x: p.x, z: p.z, sc, clear: p.clear };
+      })
+      .filter((p) => p.clear);
     const pyrs = new THREE.InstancedMesh(pyrGeo, pyrMat, pyrPositions.length);
     const caps = new THREE.InstancedMesh(capGeo, capMat, pyrPositions.length);
     pyrPositions.forEach((m, i) => {
@@ -1605,7 +1939,7 @@ function populateBiomeScenery(
     const palmTex = createFoliageTexture(renderer, '#16a34a', '#4ade80', '#0d6b34');
     const trunkGeo = new THREE.CylinderGeometry(0.35, 0.52, 8.8, 8);
     const trunkMat = new THREE.MeshStandardMaterial({ color: '#9c6644', map: barkTex, roughness: 0.82 });
-    const crownGeo = new THREE.SphereGeometry(2.5, 10, 8);
+    const crownGeo = createPalmFrondGeometry(2.85);
     const crownMat = new THREE.MeshPhysicalMaterial({ map: palmTex, roughness: 0.42, clearcoat: 0.25 });
     const trunks = new THREE.InstancedMesh(trunkGeo, trunkMat, 48);
     const crowns = new THREE.InstancedMesh(crownGeo, crownMat, 48);
@@ -1620,7 +1954,7 @@ function populateBiomeScenery(
       dummy.updateMatrix();
       trunks.setMatrixAt(i, dummy.matrix);
       dummy.position.set(px, 8.2 * sc, pz);
-      dummy.scale.set(sc * 1.25, sc * 0.62, sc * 1.25);
+      dummy.scale.set(sc * 1.12, sc, sc * 1.12);
       dummy.updateMatrix();
       crowns.setMatrixAt(i, dummy.matrix);
       addBlob(px, -0.18, pz, 3.4 * sc);
@@ -1698,7 +2032,7 @@ function populateBiomeScenery(
     const palmTex = createFoliageTexture(renderer, '#16a34a', '#4ade80', '#0d6b34');
     const trunkGeo = new THREE.CylinderGeometry(0.36, 0.55, 9.0, 10);
     const trunkMat = new THREE.MeshStandardMaterial({ color: '#a47148', map: barkTex, roughness: 0.8 });
-    const crownGeo = new THREE.SphereGeometry(2.6, 12, 10);
+    const crownGeo = createPalmFrondGeometry(3.0);
     const crownMat = new THREE.MeshPhysicalMaterial({ map: palmTex, roughness: 0.4, clearcoat: 0.25 });
     const trunks = new THREE.InstancedMesh(trunkGeo, trunkMat, 110);
     const crowns = new THREE.InstancedMesh(crownGeo, crownMat, 110);
@@ -1711,7 +2045,7 @@ function populateBiomeScenery(
       dummy.updateMatrix();
       trunks.setMatrixAt(i, dummy.matrix);
       dummy.position.set(p.x, 8.5 * sc, p.z);
-      dummy.scale.set(sc * 1.3, sc * 0.6, sc * 1.3);
+      dummy.scale.set(sc * 1.12, sc, sc * 1.12);
       dummy.updateMatrix();
       crowns.setMatrixAt(i, dummy.matrix);
       addBlob(p.x, -0.22, p.z, 3.6 * sc);
@@ -1743,7 +2077,7 @@ function populateBiomeScenery(
     const sakuraTex = createFoliageTexture(renderer, '#f9a8d4', '#fff1f2', '#db2777');
     const trunkGeo = new THREE.CylinderGeometry(0.42, 0.68, 6.0, 8);
     const trunkMat = new THREE.MeshStandardMaterial({ color: '#5c3d2e', map: barkTex, roughness: 0.86 });
-    const crownGeo = new THREE.SphereGeometry(3.5, 12, 10);
+    const crownGeo = createFoliageCanopyGeometry(3.5, 0.88);
     const crownMat = new THREE.MeshPhysicalMaterial({
       color: '#ffffff',
       map: sakuraTex,
@@ -1753,9 +2087,8 @@ function populateBiomeScenery(
     });
     const sCount = 165;
     const trunks = new THREE.InstancedMesh(trunkGeo, trunkMat, sCount);
-    const crowns = new THREE.InstancedMesh(crownGeo, crownMat, sCount * 2);
+    const crowns = new THREE.InstancedMesh(crownGeo, crownMat, sCount);
     const sakuraPalette = ['#f9a8d4', '#fbcfe8', '#f472b6', '#ffe4e6'];
-    let cIdx = 0;
     for (let i = 0; i < sCount; i++) {
       const p = safeOffset(i * 2 + 1, 7.2, 40);
       const sc = 0.8 + (i % 5) * 0.18;
@@ -1765,20 +2098,13 @@ function populateBiomeScenery(
       dummy.updateMatrix();
       trunks.setMatrixAt(i, dummy.matrix);
 
-      dummy.position.set(p.x, 6.6 * sc, p.z);
-      dummy.scale.set(sc * 1.22, sc * 0.88, sc * 1.22);
-      dummy.rotation.set(0, i * 1.1, 0);
+      dummy.position.set(p.x, 6.55 * sc, p.z);
+      dummy.scale.set(sc * 1.22, sc * 0.9, sc * 1.22);
+      dummy.rotation.set(0.02, i * 1.1, -0.02);
       dummy.updateMatrix();
-      crowns.setMatrixAt(cIdx, dummy.matrix);
+      crowns.setMatrixAt(i, dummy.matrix);
       tint.set(sakuraPalette[i % sakuraPalette.length]);
-      crowns.setColorAt(cIdx++, tint);
-
-      dummy.position.set(p.x + Math.cos(i) * 1.5 * sc, 5.7 * sc, p.z + Math.sin(i) * 1.5 * sc);
-      dummy.scale.setScalar(sc * 0.76);
-      dummy.updateMatrix();
-      crowns.setMatrixAt(cIdx, dummy.matrix);
-      tint.set(sakuraPalette[(i + 1) % sakuraPalette.length]);
-      crowns.setColorAt(cIdx++, tint);
+      crowns.setColorAt(i, tint);
       addBlob(p.x, -0.22, p.z, 3.8 * sc);
     }
     trunks.instanceMatrix.needsUpdate = true;
@@ -1864,7 +2190,7 @@ function populateBiomeScenery(
     scene.add(stands, poles, lightHeads);
 
     const bushTex = createFoliageTexture(renderer, '#16a34a', '#4ade80', '#0d6b34');
-    const bushGeo = new THREE.SphereGeometry(3.2, 12, 10);
+    const bushGeo = createFoliageCanopyGeometry(3.2, 0.68);
     const bushMat = new THREE.MeshPhysicalMaterial({ map: bushTex, roughness: 0.45, clearcoat: 0.25 });
     const bushes = new THREE.InstancedMesh(bushGeo, bushMat, 108);
     for (let i = 0; i < 108; i++) {
@@ -1919,11 +2245,34 @@ export function buildCircuitScene(
   renderer: THREE.WebGLRenderer,
   circuit: CircuitDef,
   samples: TrackSample[],
-  isSoftwareGl: boolean
+  isSoftwareGl: boolean,
+  shadowMapResolution = 1024
 ): SceneAssets {
   scene.background = new THREE.Color(circuit.skyHorizon);
-  // Minimal clear horizon fog — crisp azure clarity (NO dreary/foggy murk!)
-  scene.fog = new THREE.FogExp2(circuit.fogColor, circuit.fogDensity);
+  const fogScale =
+    circuit.biome === 'city' || circuit.biome === 'alpine'
+      ? 1.18
+      : circuit.biome === 'coast' || circuit.biome === 'beach'
+      ? 0.92
+      : circuit.biome === 'volcano'
+      ? 1.12
+      : circuit.biome === 'autumn' || circuit.biome === 'sakura'
+      ? 1.06
+      : 1.0;
+  scene.fog = new THREE.FogExp2(circuit.fogColor, circuit.fogDensity * fogScale);
+  const environmentIntensity =
+    circuit.biome === 'beach' || circuit.biome === 'coast'
+      ? 1.42
+      : circuit.biome === 'city'
+      ? 1.32
+      : circuit.biome === 'alpine' || circuit.biome === 'sakura'
+      ? 1.24
+      : circuit.biome === 'volcano'
+      ? 1.18
+      : circuit.biome === 'autumn'
+      ? 1.14
+      : 1.08;
+  (scene as THREE.Scene & { environmentIntensity?: number }).environmentIntensity = environmentIntensity;
 
   const skyMat = createSkyGradientMaterial(circuit.skyTop, circuit.skyHorizon, circuit.sunColor);
   skyMat.uniforms.sunDir.value.set(...circuit.sunPos).normalize();
@@ -1954,7 +2303,8 @@ export function buildCircuitScene(
   const sunLight = new THREE.DirectionalLight(circuit.sunColor, 1.85 * boost);
   sunLight.position.set(...circuit.sunPos);
   sunLight.castShadow = !isSoftwareGl;
-  sunLight.shadow.mapSize.set(1024, 1024);
+  const safeShadowMapResolution = Math.max(512, Math.min(shadowMapResolution, renderer.capabilities.maxTextureSize));
+  sunLight.shadow.mapSize.set(safeShadowMapResolution, safeShadowMapResolution);
   // Tight crisp dynamic shadow frustum centered around active kart (re-centered per frame in KartEngine)
   sunLight.shadow.camera.left = -68;
   sunLight.shadow.camera.right = 68;
@@ -1971,13 +2321,46 @@ export function buildCircuitScene(
   rim.position.set(-circuit.sunPos[0] * 0.72, 62, -circuit.sunPos[2] * 0.72);
   scene.add(rim);
 
-  // Procedural PBR ground (dunes, wind striations & pebbles on desert/canyon/beach)
-  const groundY =
-    circuit.biome === 'coast' || circuit.biome === 'beach'
-      ? -0.9
+  const accentLightColors =
+    circuit.biome === 'city'
+      ? ['#00e5ff', '#ff3b8d']
       : circuit.biome === 'volcano'
-      ? -2.6
-      : -0.3;
+      ? ['#ff6a1a', '#ef4444']
+      : circuit.biome === 'alpine'
+      ? ['#93c5fd', '#e0f2fe']
+      : circuit.biome === 'sakura'
+      ? ['#fb7185', '#fbcfe8']
+      : circuit.biome === 'beach' || circuit.biome === 'coast'
+      ? ['#22d3ee', '#67e8f9']
+      : circuit.biome === 'autumn'
+      ? ['#fb923c', '#facc15']
+      : circuit.biome === 'desert' || circuit.biome === 'canyon'
+      ? ['#f59e0b', '#fdba74']
+      : ['#38bdf8', '#ffffff'];
+  const accentLightIntensity =
+    circuit.biome === 'city' || circuit.biome === 'volcano' ? 112 : 76;
+  const accentLightCount = isSoftwareGl ? 1 : 2;
+  for (let i = 0; i < accentLightCount; i++) {
+    const lightSample = sampleTrackAtT(samples, i === 0 ? 0.22 : 0.72);
+    const side = i === 0 ? 1 : -1;
+    const lateral = side * (circuit.roadHalfWidth + 8.5);
+    const localLight = new THREE.PointLight(
+      accentLightColors[i % accentLightColors.length],
+      accentLightIntensity,
+      circuit.biome === 'city' || circuit.biome === 'volcano' ? 96 : 82,
+      2
+    );
+    localLight.position.set(
+      lightSample.x + lightSample.rx * lateral,
+      lightSample.y + 5.2,
+      lightSample.z + lightSample.rz * lateral
+    );
+    localLight.castShadow = false;
+    scene.add(localLight);
+  }
+
+  // Procedural PBR ground (dunes, wind striations & pebbles on desert/canyon/beach)
+  const groundY = getCircuitGroundY(circuit);
   const groundSet = createGroundTextures(renderer, circuit.groundColor, circuit.groundAccent, circuit.biome, 42);
   const ground = new THREE.Mesh(
     new THREE.CircleGeometry(1060, 72),
@@ -1996,6 +2379,67 @@ export function buildCircuitScene(
   ground.position.y = groundY;
   ground.receiveShadow = true;
   scene.add(ground);
+
+  // Structural bridge piers make the universal raised sections read as real elevated roads.
+  const bridgePierHex =
+    circuit.biome === 'city' || circuit.biome === 'stadium'
+      ? '#52627a'
+      : circuit.biome === 'alpine'
+      ? '#cbd5e1'
+      : circuit.biome === 'volcano'
+      ? '#5b3b40'
+      : '#8b7660';
+  const bridgePierMat = new THREE.MeshStandardMaterial({ color: bridgePierHex, roughness: 0.76, metalness: 0.16 });
+  const bridgeBeamMat = new THREE.MeshStandardMaterial({ color: circuit.rimColor, roughness: 0.42, metalness: 0.38 });
+  for (const bridgeT of getCircuitBridgeTs(circuit)) {
+    const bridgeSample = sampleTrackAtT(samples, bridgeT);
+    const pierHeight = Math.max(2.0, bridgeSample.y - groundY - 0.9);
+    const pierGeo = new THREE.CylinderGeometry(1.35, 1.8, pierHeight, 12);
+    for (const side of [-1, 1]) {
+      const pier = new THREE.Mesh(pierGeo, bridgePierMat);
+      const lateral = side * circuit.roadHalfWidth * 0.68;
+      pier.position.set(
+        bridgeSample.x + bridgeSample.rx * lateral,
+        groundY + pierHeight * 0.5,
+        bridgeSample.z + bridgeSample.rz * lateral
+      );
+      pier.castShadow = !isSoftwareGl;
+      pier.receiveShadow = true;
+      scene.add(pier);
+    }
+    const beam = new THREE.Mesh(
+      new THREE.BoxGeometry(circuit.roadHalfWidth * 1.72, 1.15, 4.2),
+      bridgeBeamMat
+    );
+    beam.position.set(bridgeSample.x, bridgeSample.y - 0.92, bridgeSample.z);
+    beam.rotation.y = Math.atan2(-bridgeSample.tx, -bridgeSample.tz);
+    beam.castShadow = !isSoftwareGl;
+    beam.receiveShadow = true;
+    scene.add(beam);
+  }
+
+  // Dark floor panels below the bridge breaks clearly reveal the fall zones against the biome terrain.
+  const pitHex =
+    circuit.biome === 'coast' || circuit.biome === 'beach'
+      ? '#073447'
+      : circuit.biome === 'volcano'
+      ? '#241019'
+      : circuit.biome === 'city' || circuit.biome === 'stadium'
+      ? '#10172d'
+      : '#20202b';
+  const pitMat = new THREE.MeshStandardMaterial({ color: pitHex, roughness: 0.95, metalness: 0.08 });
+  for (const [startT, endT] of getCircuitDropZones(circuit)) {
+    const span = (endT - startT + 1) % 1;
+    const pitSample = sampleTrackAtT(samples, (startT + span * 0.5) % 1);
+    const pit = new THREE.Mesh(
+      new THREE.PlaneGeometry(circuit.roadHalfWidth * 2.25, 18),
+      pitMat
+    );
+    pit.rotation.x = -Math.PI / 2;
+    pit.rotation.y = Math.atan2(-pitSample.tx, -pitSample.tz);
+    pit.position.set(pitSample.x, groundY + 0.035, pitSample.z);
+    scene.add(pit);
+  }
 
   // Seamless 360° distant terrain horizon rings eliminate any void past the track
   buildHorizonTerrainRing(
@@ -2161,7 +2605,8 @@ export function buildCircuitScene(
       railMat,
       postMat,
       circuit.biome,
-      groundY
+      groundY,
+      getCircuitDropZones(circuit)
     )
   );
 
@@ -2521,9 +2966,17 @@ export function buildCircuitScene(
       const halo = new THREE.Sprite(boxGlowMat);
       halo.scale.set(3.8, 3.8, 1);
       grp.add(core, ring, halo);
-      grp.position.set(s.x + s.rx * lat, s.y + 1.65, s.z + s.rz * lat);
+      const boxX = s.x + s.rx * lat;
+      const boxZ = s.z + s.rz * lat;
+      const boxSurfaceY = getTrackSurfaceHeight(s, lat, circuit.roadHalfWidth);
+      grp.position.set(boxX, boxSurfaceY + 1.65, boxZ);
       scene.add(grp);
-      itemBoxes.push({ mesh: grp, sample: { ...s, x: s.x + s.rx * lat, z: s.z + s.rz * lat }, t: it, respawnTimer: 0 });
+      itemBoxes.push({
+        mesh: grp,
+        sample: { ...s, x: boxX, y: boxSurfaceY, z: boxZ },
+        t: it,
+        respawnTimer: 0,
+      });
     });
   });
 
@@ -2560,9 +3013,16 @@ export function buildCircuitScene(
       coin.add(halo);
       const cx = s.x + s.rx * arc.lateralOffset;
       const cz = s.z + s.rz * arc.lateralOffset;
-      coin.position.set(cx, s.y + 0.98, cz);
+      const coinSurfaceY = getTrackSurfaceHeight(s, arc.lateralOffset, circuit.roadHalfWidth);
+      coin.position.set(cx, coinSurfaceY + 0.98, cz);
       scene.add(coin);
-      coinMeshes.push({ mesh: coin, sample: { ...s, x: cx, z: cz }, lateral: arc.lateralOffset, t, respawnTimer: 0 });
+      coinMeshes.push({
+        mesh: coin,
+        sample: { ...s, x: cx, y: coinSurfaceY, z: cz },
+        lateral: arc.lateralOffset,
+        t,
+        respawnTimer: 0,
+      });
     }
   });
 
@@ -2611,7 +3071,7 @@ export function buildCircuitScene(
   }
 
   // Single-draw-call bounded ambient particle atmosphere per biome (sakura petals, snow, embers, dust, sparkles!)
-  const ambCount = 110;
+  const ambCount = 140;
   const ambPos = new Float32Array(ambCount * 3);
   const ambCol = new Float32Array(ambCount * 3);
   const ambPaletteHex =
@@ -2625,6 +3085,14 @@ export function buildCircuitScene(
       ? ['#f97316', '#facc15', '#dc2626']
       : circuit.biome === 'city'
       ? ['#00f5ff', '#f472b6', '#fde047']
+      : circuit.biome === 'coast'
+      ? ['#67e8f9', '#cffafe', '#ffffff']
+      : circuit.biome === 'beach'
+      ? ['#22d3ee', '#e0f2fe', '#fef3c7']
+      : circuit.biome === 'desert'
+      ? ['#fbbf24', '#e9c46a', '#fef3c7']
+      : circuit.biome === 'canyon'
+      ? ['#d97745', '#f4a261', '#fbc98b']
       : ['#fff8d6', '#ffffff', '#ffe599'];
   const ambTint = new THREE.Color();
   for (let i = 0; i < ambCount; i++) {
@@ -2645,7 +3113,7 @@ export function buildCircuitScene(
   ambTex.userData = { shared: true };
   const ambMat = new THREE.PointsMaterial({
     map: ambTex,
-    size: circuit.biome === 'sakura' || circuit.biome === 'autumn' ? 2.1 : 1.5,
+    size: circuit.biome === 'sakura' || circuit.biome === 'autumn' ? 2.1 : circuit.biome === 'alpine' || circuit.biome === 'coast' || circuit.biome === 'beach' ? 1.8 : 1.5,
     vertexColors: true,
     transparent: true,
     opacity: circuit.biome === 'city' || circuit.biome === 'volcano' ? 0.78 : 0.62,
@@ -2658,9 +3126,9 @@ export function buildCircuitScene(
 
   const ambientParticles: SceneAmbientParticles = {
     points: ambPoints,
-    driftX: circuit.biome === 'alpine' ? 3.2 : 2.1,
-    driftZ: 1.4,
-    speedY: circuit.biome === 'volcano' ? 4.8 : circuit.biome === 'alpine' ? -4.2 : -1.8,
+    driftX: circuit.biome === 'alpine' || circuit.biome === 'desert' ? 3.2 : circuit.biome === 'beach' ? 2.8 : circuit.biome === 'coast' ? 1.7 : 2.1,
+    driftZ: circuit.biome === 'coast' || circuit.biome === 'beach' ? 2.2 : 1.4,
+    speedY: circuit.biome === 'volcano' ? 4.8 : circuit.biome === 'alpine' ? -4.2 : circuit.biome === 'desert' ? 0.35 : circuit.biome === 'coast' || circuit.biome === 'beach' ? -0.8 : -1.8,
     spanY: 30,
     minY: 0.5,
   };

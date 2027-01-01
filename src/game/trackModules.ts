@@ -1,4 +1,4 @@
-import { sampleTrackAtT, type TrackSample } from './trackMath';
+import { getTrackSurfaceHeight, sampleTrackAtT, type TrackSample } from './trackMath';
 import type {
   BumperDef,
   CannonDef,
@@ -256,7 +256,8 @@ export function evaluateTrafficPose(
   convoy: TrafficConvoyDef,
   idx: number,
   elapsedTrackTime: number,
-  samples: TrackSample[]
+  samples: TrackSample[],
+  roadHalfWidth = 0
 ): WorldEntityPose {
   const dir = convoy.direction ?? 1;
   if (convoy.mode === 'crossing') {
@@ -270,7 +271,7 @@ export function evaluateTrafficPose(
     const z = s.z + s.rz * lat;
     const heading = Math.atan2(-s.rx, -s.rz);
     const warningActive = Math.abs(lat) < span * 0.92;
-    return { x, y: s.y, z, heading, t: ct, lateral: lat, warningActive };
+    return { x, y: roadHalfWidth > 0 ? getTrackSurfaceHeight(s, lat, roadHalfWidth) : s.y, z, heading, t: ct, lateral: lat, warningActive };
   }
 
   const spacing = 1 / Math.max(1, convoy.count);
@@ -281,7 +282,7 @@ export function evaluateTrafficPose(
   const heading = dir === 1 ? headingBase : headingBase + Math.PI;
   return {
     x: s.x + s.rx * lat,
-    y: s.y,
+    y: roadHalfWidth > 0 ? getTrackSurfaceHeight(s, lat, roadHalfWidth) : s.y,
     z: s.z + s.rz * lat,
     heading,
     t,
@@ -292,7 +293,8 @@ export function evaluateTrafficPose(
 export function evaluateSpherePose(
   sphere: RollingSphereDef,
   elapsedTrackTime: number,
-  samples: TrackSample[]
+  samples: TrackSample[],
+  roadHalfWidth = 0
 ): WorldEntityPose {
   const s = sampleTrackAtT(samples, sphere.t);
   const u = elapsedTrackTime * sphere.speed * 0.16 + sphere.phaseOffset;
@@ -303,7 +305,7 @@ export function evaluateSpherePose(
   const lat = latNorm * sphere.lateralSpan;
   return {
     x: s.x + s.rx * lat,
-    y: s.y + sphere.radius * 0.92,
+    y: (roadHalfWidth > 0 ? getTrackSurfaceHeight(s, lat, roadHalfWidth) : s.y) + sphere.radius * 0.92,
     z: s.z + s.rz * lat,
     heading: Math.atan2(-s.rx, -s.rz),
     t: sphere.t,
@@ -314,7 +316,8 @@ export function evaluateSpherePose(
 export function evaluateBumperPose(
   bumper: BumperDef,
   elapsedTrackTime: number,
-  samples: TrackSample[]
+  samples: TrackSample[],
+  roadHalfWidth = 0
 ): WorldEntityPose {
   const s = sampleTrackAtT(samples, bumper.t);
   const move = bumper.moveSpan
@@ -323,7 +326,7 @@ export function evaluateBumperPose(
   const lat = bumper.lateralOffset + move;
   return {
     x: s.x + s.rx * lat,
-    y: s.y,
+    y: roadHalfWidth > 0 ? getTrackSurfaceHeight(s, lat, roadHalfWidth) : s.y,
     z: s.z + s.rz * lat,
     heading: Math.atan2(-s.tx, -s.tz),
     t: bumper.t,
@@ -385,11 +388,15 @@ export function applySanctionToKart(
 export function initCannonLaunch(
   kart: KartPhysicsState,
   cannon: CannonDef,
-  samples: TrackSample[]
+  samples: TrackSample[],
+  roadHalfWidth = 0
 ): void {
   const endS = sampleTrackAtT(samples, cannon.endT);
   const endX = endS.x + endS.rx * cannon.lateralOffset * 0.25;
-  const endY = endS.y + (cannon.exitMode === 'glide' ? 6.5 : 0.8);
+  const endDeckY = roadHalfWidth > 0
+    ? getTrackSurfaceHeight(endS, cannon.lateralOffset * 0.25, roadHalfWidth)
+    : endS.y;
+  const endY = endDeckY + (cannon.exitMode === 'glide' ? 6.5 : 0.8);
   const endZ = endS.z + endS.rz * cannon.lateralOffset * 0.25;
 
   kart.vehicleMode = 'cannon';
@@ -508,6 +515,7 @@ export function applyTrackModulesToKart(
   const bpm = circuit.beatBpm ?? 120;
   const near = sampleTrackAtT(samples, kart.trackT);
   const signedLateral = (kart.x - near.x) * near.rx + (kart.z - near.z) * near.rz;
+  const kartSurfaceY = getTrackSurfaceHeight(near, signedLateral, circuit.roadHalfWidth);
   const prevMode = kart.vehicleMode;
 
   // Decrement local module timers
@@ -571,8 +579,9 @@ export function applyTrackModulesToKart(
       const cs = sampleTrackAtT(samples, c.startT);
       const cx = cs.x + cs.rx * c.lateralOffset;
       const cz = cs.z + cs.rz * c.lateralOffset;
-      if (Math.hypot(kart.x - cx, kart.z - cz) < c.radius && Math.abs(kart.y - cs.y) < 3.4) {
-        initCannonLaunch(kart, c, samples);
+      const cannonSurfaceY = getTrackSurfaceHeight(cs, c.lateralOffset, circuit.roadHalfWidth);
+      if (Math.hypot(kart.x - cx, kart.z - cz) < c.radius && Math.abs(kart.y - cannonSurfaceY) < 3.4) {
+        initCannonLaunch(kart, c, samples, circuit.roadHalfWidth);
         events.cannonLaunch = true;
         return events;
       }
@@ -585,7 +594,8 @@ export function applyTrackModulesToKart(
       const gs = sampleTrackAtT(samples, gl.t);
       const gx = gs.x + gs.rx * gl.lateralOffset;
       const gz = gs.z + gs.rz * gl.lateralOffset;
-      if (Math.hypot(kart.x - gx, kart.z - gz) < gl.width * 0.65 && Math.abs(kart.y - gs.y) < 2.8) {
+      const glideSurfaceY = getTrackSurfaceHeight(gs, gl.lateralOffset, circuit.roadHalfWidth);
+      if (Math.hypot(kart.x - gx, kart.z - gz) < gl.width * 0.65 && Math.abs(kart.y - glideSurfaceY) < 2.8) {
         initGlideLaunch(kart, gl);
         kart.padCooldown = 0.6;
         events.glideLaunch = true;
@@ -601,7 +611,8 @@ export function applyTrackModulesToKart(
       const ps = sampleTrackAtT(samples, pad.t);
       const px = ps.x + ps.rx * pad.lateralOffset;
       const pz = ps.z + ps.rz * pad.lateralOffset;
-      if (Math.hypot(kart.x - px, kart.z - pz) < pad.radius && Math.abs(kart.y - ps.y) < 2.6) {
+      const padSurfaceY = getTrackSurfaceHeight(ps, pad.lateralOffset, circuit.roadHalfWidth);
+      if (Math.hypot(kart.x - px, kart.z - pz) < pad.radius && Math.abs(kart.y - padSurfaceY) < 2.6) {
         if (pad.kind === 'elastic') {
           kart.vy = Math.max(kart.vy, pad.impulseY);
           kart.speed = Math.max(kart.speed, pad.impulseForward);
@@ -622,7 +633,7 @@ export function applyTrackModulesToKart(
         isTInRange(kart.trackT, cv.startT, cv.endT) &&
         signedLateral >= cv.minLateral &&
         signedLateral <= cv.maxLateral &&
-        Math.abs(kart.y - near.y) < 2.6
+        Math.abs(kart.y - kartSurfaceY) < 2.6
       ) {
         kart.x += (near.tx * cv.forwardVel + near.rx * cv.lateralVel) * dt;
         kart.z += (near.tz * cv.forwardVel + near.rz * cv.lateralVel) * dt;
@@ -655,7 +666,7 @@ export function applyTrackModulesToKart(
       if (
         getTrackChunkPhase(ch, leaderLap) === 'collapsed' &&
         isPointInChunk(ch, kart.trackT, signedLateral, circuit.roadHalfWidth) &&
-        kart.y <= near.y + 1.2
+        kart.y <= kartSurfaceY + 1.2
       ) {
         kart.vy = -8.5;
         kart.grounded = false;
@@ -669,6 +680,7 @@ export function applyTrackModulesToKart(
   }
 
   // 8. Secret paths (speed/shortcut boost feedback)
+  const wasOnSecretPath = kart.secretBonusActive;
   kart.secretBonusActive = false;
   if (modules.secretPaths) {
     const hasBoost = kart.boostTimer > 0 || kart.starTimer > 0 || kart.bulletTimer > 0;
@@ -677,9 +689,11 @@ export function applyTrackModulesToKart(
         ? signedLateral < -circuit.roadHalfWidth + 1.2 && signedLateral > -circuit.roadHalfWidth - sp.width
         : signedLateral > circuit.roadHalfWidth - 1.2 && signedLateral < circuit.roadHalfWidth + sp.width;
       if (isTInRange(kart.trackT, sp.startT, sp.endT) && sideMatch) {
-        if (isSecretPathOpen(sp, leaderLap, hasBoost)) {
+        // A boost opens the gate; once inside, the shortcut remains valid until its exit.
+        const enteredWithBoost = wasOnSecretPath && isTInRange(kart.trackT, sp.startT, sp.endT);
+        if (isSecretPathOpen(sp, leaderLap, hasBoost) || enteredWithBoost) {
           kart.secretBonusActive = true;
-          // Negate offroad drag inside an open secret shortcut
+          // Negate offroad drag inside an open secret shortcut.
           kart.onRoad = true;
           kart.speed = Math.max(kart.speed, Math.min(58, kart.speed + 8.5 * dt));
           events.secretBonus = true;
@@ -691,7 +705,7 @@ export function applyTrackModulesToKart(
   // 9. Dynamic Obstacles — Bumpers (radial restitution OR antigrav Spin-Boost!)
   if (modules.bumpers && kart.bumperCooldown <= 0) {
     for (const b of modules.bumpers) {
-      const pose = evaluateBumperPose(b, elapsedTrackTime, samples);
+      const pose = evaluateBumperPose(b, elapsedTrackTime, samples, circuit.roadHalfWidth);
       const dx = kart.x - pose.x;
       const dz = kart.z - pose.z;
       const dist = Math.hypot(dx, dz);
@@ -730,7 +744,8 @@ export function applyTrackModulesToKart(
       const gs = sampleTrackAtT(samples, g.t);
       const gx = gs.x + gs.rx * g.lateralOffset;
       const gz = gs.z + gs.rz * g.lateralOffset;
-      if (Math.hypot(kart.x - gx, kart.z - gz) < g.radius + 1.0 && Math.abs(kart.y - gs.y) < 10.0) {
+      const geyserSurfaceY = getTrackSurfaceHeight(gs, g.lateralOffset, circuit.roadHalfWidth);
+      if (Math.hypot(kart.x - gx, kart.z - gz) < g.radius + 1.0 && Math.abs(kart.y - geyserSurfaceY) < 10.0) {
         if (g.profile === 'propulsive') {
           kart.vy = Math.max(kart.vy, g.liftStrength * state.intensity);
           kart.grounded = false;
@@ -757,7 +772,8 @@ export function applyTrackModulesToKart(
       const cz = cs.z + cs.rz * cr.lateralOffset;
       const dist = Math.hypot(kart.x - cx, kart.z - cz);
       const hitR = state.shockwaveActive && cr.shockwaveRadius ? cr.shockwaveRadius : cr.radius + 0.9;
-      if (dist < hitR && Math.abs(kart.y - cs.y) < 3.6 && state.heightNorm < 0.35) {
+      const crusherSurfaceY = getTrackSurfaceHeight(cs, cr.lateralOffset, circuit.roadHalfWidth);
+      if (dist < hitR && Math.abs(kart.y - crusherSurfaceY) < 3.6 && state.heightNorm < 0.35) {
         if (applySanctionToKart(kart, cr.sanction)) {
           events.sanctionApplied = cr.sanction;
         }
@@ -768,7 +784,7 @@ export function applyTrackModulesToKart(
   // 12. Dynamic Obstacles — Rolling Spheres
   if (modules.spheres) {
     for (const sp of modules.spheres) {
-      const pose = evaluateSpherePose(sp, elapsedTrackTime, samples);
+      const pose = evaluateSpherePose(sp, elapsedTrackTime, samples, circuit.roadHalfWidth);
       const dx = kart.x - pose.x;
       const dz = kart.z - pose.z;
       const dist = Math.hypot(dx, dz);
@@ -789,7 +805,7 @@ export function applyTrackModulesToKart(
   if (modules.traffic) {
     for (const convoy of modules.traffic) {
       for (let idx = 0; idx < convoy.count; idx++) {
-        const pose = evaluateTrafficPose(convoy, idx, elapsedTrackTime, samples);
+        const pose = evaluateTrafficPose(convoy, idx, elapsedTrackTime, samples, circuit.roadHalfWidth);
         const dx = kart.x - pose.x;
         const dz = kart.z - pose.z;
         const dist = Math.hypot(dx, dz);

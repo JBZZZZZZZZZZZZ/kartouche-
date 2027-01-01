@@ -1,0 +1,84 @@
+name: Validate Kartouche
+
+on:
+  push:
+    branches:
+      - feature/relief-moto-tricks
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    name: Typecheck, tests and production build
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install dependencies
+        run: npm install --legacy-peer-deps
+
+      - name: Dependency security audit
+        run: |
+          npm audit --json > npm-audit.json || true
+          node <<'NODE'
+          const fs = require('node:fs');
+          let report;
+          try {
+            report = JSON.parse(fs.readFileSync('npm-audit.json', 'utf8'));
+          } catch (error) {
+            console.error('Unable to parse npm audit output:', error.message);
+            process.exit(0);
+          }
+          const summary = report.metadata?.vulnerabilities ?? {};
+          for (const name of ['vite-plugin-pwa', 'workbox-build', 'glob', 'minimatch']) {
+            try {
+              const installed = JSON.parse(fs.readFileSync(`node_modules/${name}/package.json`, 'utf8'));
+              console.log(`INSTALLED VERSION: ${name}@${installed.version}`);
+            } catch {
+              console.log(`INSTALLED VERSION: ${name} (not at root node_modules)`);
+            }
+          }
+          console.log('NPM AUDIT SUMMARY:', JSON.stringify(summary));
+          const entries = Object.entries(report.vulnerabilities ?? {});
+          if (entries.length === 0) {
+            console.log('No vulnerable packages reported by npm audit.');
+          }
+          for (const [name, vulnerability] of entries) {
+            console.log([
+              '',
+              `PACKAGE: ${name}`,
+              `SEVERITY: ${vulnerability.severity}`,
+              `DIRECT: ${vulnerability.isDirect}`,
+              `AFFECTED RANGE: ${vulnerability.range}`,
+              `INSTALLED NODES: ${(vulnerability.nodes ?? []).join(', ') || 'not listed'}`,
+              `FIX AVAILABLE: ${JSON.stringify(vulnerability.fixAvailable ?? false)}`,
+              ...((vulnerability.via ?? []).map(item =>
+                typeof item === 'string'
+                  ? `DEPENDENCY: ${item}`
+                  : `ADVISORY: ${item.title ?? item.name} | ${item.url ?? ''} | affected: ${item.range ?? 'see advisory'}`
+              ))
+            ].join('\n'));
+          }
+          if (report.error) console.log('AUDIT ERROR:', JSON.stringify(report.error));
+          NODE
+
+      - name: Enforce dependency security audit
+        run: npm audit --audit-level=low
+
+      - name: TypeScript validation
+        run: npm run lint
+
+      - name: Unit tests
+        run: npm test
+
+      - name: Production build
+        run: npm run build
