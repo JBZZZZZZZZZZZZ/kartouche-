@@ -1335,7 +1335,8 @@ export function resolveKartCollisions(karts: KartPhysicsState[]): { a: number; b
       const invMassA = 1 / massA;
       const invMassB = 1 / massB;
       const invMassSum = invMassA + invMassB;
-      const correction = overlap * 0.82 + 0.015;
+      // Resolve the full overlap in one pass so touching karts do not retrigger impact VFX every frame.
+      const correction = overlap + 0.06;
       a.x -= nx * correction * (invMassA / invMassSum);
       a.z -= nz * correction * (invMassA / invMassSum);
       b.x += nx * correction * (invMassB / invMassSum);
