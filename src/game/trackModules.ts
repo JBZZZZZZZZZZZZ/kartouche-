@@ -680,6 +680,7 @@ export function applyTrackModulesToKart(
   }
 
   // 8. Secret paths (speed/shortcut boost feedback)
+  const wasOnSecretPath = kart.secretBonusActive;
   kart.secretBonusActive = false;
   if (modules.secretPaths) {
     const hasBoost = kart.boostTimer > 0 || kart.starTimer > 0 || kart.bulletTimer > 0;
@@ -688,9 +689,11 @@ export function applyTrackModulesToKart(
         ? signedLateral < -circuit.roadHalfWidth + 1.2 && signedLateral > -circuit.roadHalfWidth - sp.width
         : signedLateral > circuit.roadHalfWidth - 1.2 && signedLateral < circuit.roadHalfWidth + sp.width;
       if (isTInRange(kart.trackT, sp.startT, sp.endT) && sideMatch) {
-        if (isSecretPathOpen(sp, leaderLap, hasBoost)) {
+        // A boost opens the gate; once inside, the shortcut remains valid until its exit.
+        const enteredWithBoost = wasOnSecretPath && isTInRange(kart.trackT, sp.startT, sp.endT);
+        if (isSecretPathOpen(sp, leaderLap, hasBoost) || enteredWithBoost) {
           kart.secretBonusActive = true;
-          // Negate offroad drag inside an open secret shortcut
+          // Negate offroad drag inside an open secret shortcut.
           kart.onRoad = true;
           kart.speed = Math.max(kart.speed, Math.min(58, kart.speed + 8.5 * dt));
           events.secretBonus = true;
