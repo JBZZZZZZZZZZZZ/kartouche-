@@ -633,7 +633,7 @@ export function applyTrackModulesToKart(
         isTInRange(kart.trackT, cv.startT, cv.endT) &&
         signedLateral >= cv.minLateral &&
         signedLateral <= cv.maxLateral &&
-        Math.abs(kart.y - near.y) < 2.6
+        Math.abs(kart.y - kartSurfaceY) < 2.6
       ) {
         kart.x += (near.tx * cv.forwardVel + near.rx * cv.lateralVel) * dt;
         kart.z += (near.tz * cv.forwardVel + near.rz * cv.lateralVel) * dt;
