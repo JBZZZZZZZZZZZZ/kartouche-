@@ -143,7 +143,9 @@ export function getCircuitGroundY(circuit: CircuitDef): number {
  * The same deterministic gap is used by scene geometry and kart physics.
  */
 export function getCircuitDropZones(circuit: CircuitDef): [number, number][] {
-  if (circuit.rampTs.length === 0) return [];
+  // The Alpine mountain jump was not reliably clearing this artificial gap on mobile:
+  // keep its deck continuous while retaining its normal launch ramps.
+  if (circuit.id === 'alpine' || circuit.rampTs.length === 0) return [];
   const phase = getCircuitReliefPhase(circuit.id);
   const rampIndex = Math.floor(phase * circuit.rampTs.length) % circuit.rampTs.length;
   const start = (circuit.rampTs[rampIndex] + 0.0014) % 1;
