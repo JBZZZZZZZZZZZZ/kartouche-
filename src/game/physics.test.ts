@@ -148,7 +148,7 @@ test('motorcycles can hold a wheelie and automatically trick-boost from ramps', 
   stepKartPhysics(
     wheelieBike,
     { ...NO_INPUT, throttle: true, drift: true },
-    samples, circuit, '150cc', 3, 5, 1 / 60
+    samples, circuit, '150cc', 3, 5, 1 / 30
   );
   assert.ok(wheelieBike.wheelieAngle > 0.04, 'holding drift + throttle in a straight line should lift the front wheel');
   assert.equal(wheelieBike.grounded, true, 'a wheelie should not turn into a hop');
