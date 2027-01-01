@@ -121,7 +121,7 @@ test('all 10 circuits are wider (>=23m), longer (>1900m), with valid splines and
   }
 });
 
-test('all circuits receive deterministic raised bridges, rolling relief and a jump gap', () => {
+test('all circuits receive deterministic raised bridges and jump features; unreliable Alpine gap stays closed', () => {
   assert.equal(CIRCUITS.length, 10);
   for (const circuit of CIRCUITS) {
     const [bridgeA, bridgeB] = getCircuitBridgeTs(circuit);
@@ -133,11 +133,16 @@ test('all circuits receive deterministic raised bridges, rolling relief and a ju
     assert.ok(getCircuitReliefHeight(circuit, bridgeA) > 2.8, `${circuit.id} first bridge should rise above the baseline`);
     assert.ok(getCircuitReliefHeight(circuit, bridgeB) > 2.3, `${circuit.id} second bridge should rise above the baseline`);
     assert.deepEqual(getCircuitBridgeTs(circuit), getCircuitBridgeTs(circuit), 'bridge placement must be deterministic');
-    const [gap] = getCircuitDropZones(circuit);
-    assert.ok(gap, `${circuit.id} should have one bridge gap`);
-    const gapLength = (gap[1] - gap[0] + 1) % 1;
-    assert.ok(gapLength > 0.005 && gapLength < 0.007, `${circuit.id} gap length should remain bounded`);
-    assert.ok(circuit.rampTs.length > 0, `${circuit.id} needs a ramp leading to its gap`);
+    const dropZones = getCircuitDropZones(circuit);
+    if (circuit.id === 'alpine') {
+      assert.deepEqual(dropZones, [], 'Col des Cimes must keep a continuous deck through its unreliable mobile jump');
+    } else {
+      const [gap] = dropZones;
+      assert.ok(gap, `${circuit.id} should have one bridge gap`);
+      const gapLength = (gap[1] - gap[0] + 1) % 1;
+      assert.ok(gapLength > 0.005 && gapLength < 0.007, `${circuit.id} gap length should remain bounded`);
+    }
+    assert.ok(circuit.rampTs.length > 0, `${circuit.id} needs at least one launch ramp`);
     assert.ok(circuit.modules?.secretPaths?.length, `${circuit.id} should expose at least one route choice`);
   }
 });
