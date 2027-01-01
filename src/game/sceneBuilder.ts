@@ -2035,7 +2035,6 @@ export function buildCircuitScene(
     beam.castShadow = !isSoftwareGl;
     beam.receiveShadow = true;
     scene.add(beam);
-    pierGeo.dispose();
   }
 
   // Dark floor panels below the bridge breaks clearly reveal the fall zones against the biome terrain.
