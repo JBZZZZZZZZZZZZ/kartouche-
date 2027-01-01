@@ -110,6 +110,8 @@ Le projet Android natif n'est pas conservé comme source générée dans le dép
 3. Ouvrir l'exécution terminée.
 4. Télécharger l'artefact **kartouche-apk**.
 
+La branche de revue `fix/gameplay-video-review` déclenche également une compilation de contrôle : elle produit un artefact téléchargeable, mais ne publie pas la release `latest-apk`. La publication reste réservée à `main` / `master`.
+
 L'artefact contient l'APK et le manifeste `version.json`. Le nom de l'APK dépend de la configuration de signature :
 - `Kartouche.apk` si la clé de signature permanente est disponible ;
 - `Kartouche-debug.apk` sinon.
