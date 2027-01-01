@@ -39,6 +39,14 @@ jobs:
             process.exit(0);
           }
           const summary = report.metadata?.vulnerabilities ?? {};
+          for (const name of ['vite-plugin-pwa', 'workbox-build', 'glob', 'minimatch']) {
+            try {
+              const installed = JSON.parse(fs.readFileSync(`node_modules/${name}/package.json`, 'utf8'));
+              console.log(`INSTALLED VERSION: ${name}@${installed.version}`);
+            } catch {
+              console.log(`INSTALLED VERSION: ${name} (not at root node_modules)`);
+            }
+          }
           console.log('NPM AUDIT SUMMARY:', JSON.stringify(summary));
           const entries = Object.entries(report.vulnerabilities ?? {});
           if (entries.length === 0) {
