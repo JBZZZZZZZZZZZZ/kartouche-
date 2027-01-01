@@ -65,6 +65,10 @@ export function isTInZone(t: number, zones?: [number, number][]): boolean {
  * Must stay in sync with buildRoadRibbonWithKerbs: the deck is banked
  * linearly from its centre (+0.08m) to the left/right kerb edges.
  */
+export function getTrackBankAngle(sample: TrackSample): number {
+  return Math.atan(Math.sin(sample.bank) * 0.45);
+}
+
 export function getTrackSurfaceHeight(
   sample: TrackSample,
   signedLateral: number,
@@ -72,8 +76,7 @@ export function getTrackSurfaceHeight(
 ): number {
   const halfWidth = Math.max(0.001, roadHalfWidth);
   const lateralRatio = Math.max(-1, Math.min(1, signedLateral / halfWidth));
-  const bankLift = Math.sin(sample.bank) * halfWidth * 0.45;
-  return sample.y + 0.08 + lateralRatio * bankLift;
+  return sample.y + 0.08 + lateralRatio * Math.tan(getTrackBankAngle(sample)) * halfWidth;
 }
 
 function getCircuitReliefPhase(circuitId: string): number {
