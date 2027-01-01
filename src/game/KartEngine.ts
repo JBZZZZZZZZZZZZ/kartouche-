@@ -3156,13 +3156,13 @@ export class KartEngine {
             const nz = -near.sample.rz * sign;
             const dot = vx * nx + vz * nz;
             sh.heading = Math.atan2(-(vx - 2 * dot * nx), -(vz - 2 * dot * nz));
-            this.burstParticles(sh.x, near.sample.y + 0.7, sh.z, sh.kind === 'ice-orb' ? '#67e8f9' : '#4ade80', 8, 5);
+            this.burstParticles(sh.x, getTrackSurfaceHeight(near.sample, near.signedLateral, this.circuit.roadHalfWidth) + 0.62, sh.z, sh.kind === 'ice-orb' ? '#67e8f9' : '#4ade80', 8, 5);
             this.audio.playShellBounce();
           } else {
             sh.life = 0;
           }
         }
-        sh.y = near.sample.y + 0.55;
+        sh.y = getTrackSurfaceHeight(near.sample, near.signedLateral, this.circuit.roadHalfWidth) + 0.55;
       }
 
       sh.mesh.position.set(sh.x, sh.y, sh.z);
@@ -3257,7 +3257,7 @@ export class KartEngine {
         if (!isBattle) {
           const nearBan = findNearestTrackSample(this.samples, ban.x, ban.z, ban.sampleHintIdx);
           ban.sampleHintIdx = nearBan.index;
-          groundY = (nearBan.sample.y ?? 0) + 0.08;
+          groundY = getTrackSurfaceHeight(nearBan.sample, nearBan.signedLateral, this.circuit.roadHalfWidth);
         }
         if (ban.y <= groundY) {
           ban.y = groundY;
