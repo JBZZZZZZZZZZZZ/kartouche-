@@ -1275,7 +1275,7 @@ export function resolveKartCollisions(karts: KartPhysicsState[]): { a: number; b
 
       const overlap = minDist - dist;
       const speedDiff = Math.abs(a.speed - b.speed) + 4;
-      const strength = Math.min(1, speedDiff / 24);
+      const collisionBaseStrength = Math.min(1, speedDiff / 24);
 
       const aInvinc = a.shieldTimer > 0 || a.starTimer > 0;
       const bInvinc = b.shieldTimer > 0 || b.starTimer > 0;
@@ -1291,7 +1291,7 @@ export function resolveKartCollisions(karts: KartPhysicsState[]): { a: number; b
           b.hitsTakenCount += 1;
           a.itemsHitCount += 1;
         }
-        hits.push({ a: i, b: j, strength: Math.max(strength, 0.7) });
+        hits.push({ a: i, b: j, strength: Math.max(collisionBaseStrength, 0.7) });
         continue;
       }
       if (bInvinc && !aInvinc) {
@@ -1304,7 +1304,7 @@ export function resolveKartCollisions(karts: KartPhysicsState[]): { a: number; b
           a.hitsTakenCount += 1;
           b.itemsHitCount += 1;
         }
-        hits.push({ a: i, b: j, strength: Math.max(strength, 0.7) });
+        hits.push({ a: i, b: j, strength: Math.max(collisionBaseStrength, 0.7) });
         continue;
       }
 
@@ -1327,7 +1327,7 @@ export function resolveKartCollisions(karts: KartPhysicsState[]): { a: number; b
         b.z += nz * halfSep;
         applyLateralSwerve(a, -nx, -nz, 3.2);
         applyLateralSwerve(b, nx, nz, 3.2);
-        hits.push({ a: i, b: j, strength: Math.max(strength, 0.55) });
+        hits.push({ a: i, b: j, strength: Math.max(collisionBaseStrength, 0.55) });
         continue;
       }
 
