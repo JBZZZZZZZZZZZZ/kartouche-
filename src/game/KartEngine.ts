@@ -169,6 +169,9 @@ export interface EngineCallbacks {
 
 const MAX_PARTICLES = 260;
 const MAX_DUST_PARTICLES = 180;
+// Software-rendered WebGL is intentionally capped, but 80ms caused a visibly choppy 12fps ceiling.
+const SOFTWARE_GL_FRAME_DELAY_MS = 33;
+const SOFTWARE_GL_SYNC_POLL_MS = 4;
 const _dummy = new THREE.Object3D();
 const _tmpCamPos = new THREE.Vector3();
 const _tmpLook = new THREE.Vector3();
@@ -743,7 +746,8 @@ export class KartEngine {
         boostPads: arena.boostPads,
       };
     } else {
-      this.sceneAssets = buildCircuitScene(this.scene, this.renderer, this.circuit, this.samples, this.isSoftwareGl);
+      const shadowMapResolution = this.isSoftwareGl || this.isCoarsePointer ? 1024 : 1536;
+      this.sceneAssets = buildCircuitScene(this.scene, this.renderer, this.circuit, this.samples, this.isSoftwareGl, shadowMapResolution);
       this.modulesVisualRig = buildTrackModulesVisuals(this.circuit, this.samples);
       if (this.modulesVisualRig) {
         this.scene.add(this.modulesVisualRig.group);
@@ -2015,7 +2019,7 @@ export class KartEngine {
     if (this.isSoftwareGl) {
       const gl = this.renderer.getContext() as WebGL2RenderingContext;
       if (!gl || typeof gl.fenceSync !== 'function') {
-        this.frameId = window.setTimeout(this.tick, 80);
+        this.frameId = window.setTimeout(this.tick, SOFTWARE_GL_FRAME_DELAY_MS);
         return;
       }
       const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
@@ -2024,13 +2028,13 @@ export class KartEngine {
         if (this.disposed) return;
         const state = sync && gl.getSyncParameter(sync, gl.SYNC_STATUS);
         if (state === gl.UNSIGNALED) {
-          this.frameId = window.setTimeout(poll, 5);
+          this.frameId = window.setTimeout(poll, SOFTWARE_GL_SYNC_POLL_MS);
         } else {
           if (sync) gl.deleteSync(sync);
-          this.frameId = window.setTimeout(this.tick, 80);
+          this.frameId = window.setTimeout(this.tick, SOFTWARE_GL_FRAME_DELAY_MS);
         }
       };
-      this.frameId = window.setTimeout(poll, 5);
+      this.frameId = window.setTimeout(poll, SOFTWARE_GL_SYNC_POLL_MS);
     } else {
       this.frameId = requestAnimationFrame(this.tick);
     }
