@@ -132,9 +132,9 @@ jobs:
               if mirror_url in gradle_text:
                   continue
               updated_text, replacements = re.subn(
-                  r"(?m)^([ \\t]*)mavenCentral\\(\\)[ \\t]*$",
+                  r"(?m)^([ \t]*)mavenCentral\(\)[ \t]*$",
                   lambda match: (
-                      f'{match.group(1)}maven {{ url "{mirror_url}" }}\\n'
+                      f'{match.group(1)}maven {{ url "{mirror_url}" }}\n'
                       f"{match.group(1)}mavenCentral()"
                   ),
                   gradle_text,
