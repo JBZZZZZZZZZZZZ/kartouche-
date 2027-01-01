@@ -4,6 +4,7 @@ import {
   computeTrackHeading,
   findNearestTrackSample,
   getCircuitDropZones,
+  getTrackSurfaceHeight,
   isTInZone,
   normalizeAngleDiff,
   sampleTrackAtT,
@@ -385,7 +386,9 @@ export function recoverKartToTrack(
     }
   }
   kart.x = safeSample.x + safeSample.rx * safeLat;
-  kart.y = safeSample.y + 1.8;
+  kart.y = (circuit
+    ? getTrackSurfaceHeight(safeSample, safeLat, circuit.roadHalfWidth)
+    : safeSample.y + 0.08) + 1.8;
   kart.z = safeSample.z + safeSample.rz * safeLat;
   kart.vy = 0;
   kart.heading = computeTrackHeading(safeSample);
@@ -413,7 +416,9 @@ export function recoverKartToTrack(
   kart.obstacleCooldown = 0.25;
   kart.wrongWay = false;
   kart.lastSafeX = kart.x;
-  kart.lastSafeY = safeSample.y;
+  kart.lastSafeY = circuit
+    ? getTrackSurfaceHeight(safeSample, safeLat, circuit.roadHalfWidth)
+    : safeSample.y + 0.08;
   kart.lastSafeZ = kart.z;
   kart.lastSafeHeading = kart.heading;
   kart.lastSafeT = safeSample.t;
@@ -523,7 +528,7 @@ export function stepKartPhysics(
     kart.spinoutTimer = 0;
     kart.freezeTimer = 0;
     kart.slowMalusTimer = 0;
-    kart.y = dampScalar(kart.y, nearest.sample.y + 0.55, 14, dt);
+    kart.y = dampScalar(kart.y, getTrackSurfaceHeight(nearest.sample, nearest.signedLateral, trackHalfW) + 0.55, 14, dt);
     kart.grounded = true;
     kart.invulnTimer = Math.max(kart.invulnTimer, 0.25);
   } else {
@@ -542,9 +547,10 @@ export function stepKartPhysics(
     }
 
     // Record last safe spot whenever driving cleanly on asphalt
-    if (kart.onRoad && kart.grounded && kart.distFromCenter < trackHalfW - 1.2 && kart.y >= nearest.sample.y - 0.8) {
+    const nearestRoadY = getTrackSurfaceHeight(nearest.sample, nearest.signedLateral, trackHalfW);
+    if (kart.onRoad && kart.grounded && kart.distFromCenter < trackHalfW - 1.2 && kart.y >= nearestRoadY - 0.8) {
       kart.lastSafeX = kart.x;
-      kart.lastSafeY = nearest.sample.y;
+      kart.lastSafeY = nearestRoadY;
       kart.lastSafeZ = kart.z;
       kart.lastSafeHeading = kart.heading;
       kart.lastSafeT = nearest.t;
@@ -768,8 +774,11 @@ export function stepKartPhysics(
   // Vertical elevation, off-road dunes/bumps, jumps, falling & auto-recovery
   const onRoadAfter = afterNear.distXZ <= trackHalfW + 1.0;
   const onDropZone = isTInZone(afterNear.t, getCircuitDropZones(circuit));
-  // A kart that reaches the bridge break below deck height falls instead of snapping to road.
-  if (onDropZone && !kart.fallen && kart.y <= afterNear.sample.y + 0.65) {
+  const edgeSide = afterNear.signedLateral >= 0 ? 1 : -1;
+  const roadSurfaceY = getTrackSurfaceHeight(afterNear.sample, afterNear.signedLateral, trackHalfW);
+  const roadEdgeY = getTrackSurfaceHeight(afterNear.sample, edgeSide * trackHalfW, trackHalfW);
+  // A kart that reaches the bridge break below the actual banked deck falls instead of snapping to road.
+  if (onDropZone && !kart.fallen && kart.y <= roadSurfaceY + 0.65) {
     kart.fallen = true;
     kart.grounded = false;
     kart.vy = Math.min(0, kart.vy);
@@ -777,12 +786,12 @@ export function stepKartPhysics(
   }
   const offroadBump = onRoadAfter
     ? 0
-    : sampleOffroadHeightOffset(afterNear.distXZ, trackHalfW, afterNear.sample, afterNear.signedLateral >= 0 ? 1 : -1, circuit.biome);
+    : sampleOffroadHeightOffset(afterNear.distXZ, trackHalfW, afterNear.sample, edgeSide, circuit.biome);
   const groundY = kart.fallen || onDropZone
     ? -8.0 // open bridge deck: fall below the track and let the recovery system take over
     : onRoadAfter
-    ? afterNear.sample.y
-    : afterNear.sample.y + offroadBump;
+    ? roadSurfaceY
+    : roadEdgeY + offroadBump;
 
   // Jump ramp detection
   if (kart.grounded && kart.speed > 14 && !kart.fallen) {
@@ -859,7 +868,10 @@ export function stepKartPhysics(
       }
     }
   } else {
-    kart.y = dampScalar(kart.y, groundY, kart.vehicleMode === 'submerged' ? 14 : 22, dt);
+    // Grounded vehicles follow the exact banked surface; a damped target lag lets the chassis sink into rises.
+    kart.y = kart.vehicleMode === 'submerged'
+      ? dampScalar(kart.y, groundY, 14, dt)
+      : groundY;
     kart.vy = 0;
     if (kart.vehicleMode === 'glide') {
       kart.vehicleMode = 'standard';
@@ -946,7 +958,7 @@ export function stepKartPhysics(
     : Math.max(-0.4, Math.min(0.45, kart.vy * 0.035));
   const targetRoll = kart.drifting
     ? kart.driftDir * 0.14 * leanMult
-    : steerInput * Math.min(1, kart.speed / 28) * 0.09 * leanMult + afterNear.sample.bank * 0.65;
+    : steerInput * Math.min(1, kart.speed / 28) * 0.09 * leanMult + Math.atan(Math.sin(afterNear.sample.bank) * 0.45);
   kart.pitch = dampScalar(kart.pitch, targetPitch, 10, dt);
   kart.roll = dampScalar(kart.roll, targetRoll, 10, dt);
   kart.wheelSpin += kart.speed * dt * 2.2;
@@ -995,7 +1007,8 @@ export function sampleOffroadHeightOffset(
   const wave =
     Math.sin(sample.t * Math.PI * 2 * 18 + side * 1.4) * 0.55 +
     Math.sin(sample.t * Math.PI * 2 * 37 - side * 2.1 + tOut * 2.8) * 0.45;
-  return -0.14 + Math.max(-0.22, wave * amp * envelope);
+  // Start at exactly road-edge height, then ease into the berm instead of a sudden 14cm drop.
+  return -0.14 * Math.sin(tOut * Math.PI * 0.5) + Math.max(-0.22, wave * amp * envelope);
 }
 
 export function buildAiControlInput(
