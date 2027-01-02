@@ -256,8 +256,11 @@ test('LocalSyncClient keeps legacy peers in limited mode and enables v2 features
   const client = new LocalSyncClient('AERO99', 'dev_local');
   try {
     assert.equal(await client.host('Host', 0), true);
-    emit(NATIVE_CONNECTED_EVENT);
+    // Android dispatches the exact peer count before the connected event.
+    // The connected event must not increment that already-reported value to 2.
     emit(NATIVE_PEER_COUNT_EVENT, '1');
+    emit(NATIVE_CONNECTED_EVENT);
+    assert.equal(client.getSnapshot().nativePeerCount, 1);
     emit(
       NATIVE_PACKET_EVENT,
       JSON.stringify({
