@@ -754,9 +754,13 @@ export class LocalSyncClient {
       };
       this.connectedHandler = () => {
         if (this.incompatiblePeerIds.size === 0) this.lastError = null;
+        // Android emits native-peer-count before native-connected. Do not increment
+        // a count that has already been reported, or one remote phone is counted twice.
+        const reportedCount = this.bridge?.getConnectedCount?.();
         this.nativePeerCount = Math.max(
-          this.nativePeerCount + 1,
-          this.bridge?.getConnectedCount?.() ?? 0
+          1,
+          this.nativePeerCount,
+          typeof reportedCount === 'number' && Number.isFinite(reportedCount) ? reportedCount : 0
         );
         this.pruneProtocolPeers();
         if (this.role !== 'idle') {
